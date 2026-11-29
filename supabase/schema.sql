@@ -475,5 +475,10 @@ do $$ begin
   alter publication supabase_realtime add table notifications;
 exception when duplicate_object then null; end $$;
 
+-- 显式授权：即使创建项目时没勾“自动授权新表给 API”，这里也能正常工作
+-- （数据能不能读写，最终仍由上面的 RLS 策略决定）
+grant usage on schema public to anon, authenticated;
+grant select, insert, update, delete on all tables in schema public to authenticated;
+
 -- 匿名访客一律不给任何表权限（双保险）
 revoke all on all tables in schema public from anon;
