@@ -1,6 +1,8 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
 import { SUPABASE_URL, SUPABASE_ANON_KEY, SITE_NAME } from './config.js';
-import { esc, renderBody, extractUrls, previewHtml, avatarHtml, avatarUrl, AVATAR_STYLES, timeAgo } from './render.js';
+import { createEditor } from './editor.js';
+import { plainText } from './markup.js';
+import { esc, renderBody, renderInline, extractUrls, previewHtml, avatarHtml, avatarUrl, AVATAR_STYLES, timeAgo } from './render.js';
 import { PUSH_KINDS, GUIDES, randomTopic } from './guides.js';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
@@ -164,7 +166,7 @@ const roleBadges = uid => {
     .map(g => `<span class="chip role" style="background:${esc(g.color)}">${esc(g.name)}</span>`).join(' ');
 };
 const usernames = () => S.profiles.map(p => p.username);
-const snippetOf = p => ((p.title ? p.title + ' ' : '') + p.body).replace(/\s+/g, ' ').slice(0, 60);
+const snippetOf = p => (p.warning ? '⚠ ' + p.warning : (p.title ? p.title + ' ' : '') + plainText(p.body)).slice(0, 60);
 
 // ================= 登录 / 注册 =================
 async function showAuth() {
@@ -522,10 +524,11 @@ async function loadComments(pid) {
   $('#cmts').innerHTML = `<h3>评论 ${data.length}</h3>
     ${top.map(c => one(c) + (kids.get(c.id) ? `<div class="cmt-sub">${kids.get(c.id).map(one).join('')}</div>` : '')).join('') || '<p class="muted">还没有评论</p>'}
     <div style="margin-top:12px"><div id="replying" class="muted hide"></div>
-    <textarea id="cbody" style="min-height:70px" placeholder="写评论…（可以 @用户名 提醒对方）"></textarea>
+    <div id="cbodyw"></div>
     <p><button class="btn primary" id="csend">发送</button></p></div>`;
+  const ed = createEditor($('#cbodyw'), { id: 'cbody', compact: true, usernames: usernames(), placeholder: '写评论…（可以 @用户名 提醒对方）' });
   $('#csend').onclick = async () => {
-    const body = $('#cbody').value.trim(); if (!body) return;
+    const body = ed.getValue(); if (!body) return;
     $('#csend').disabled = true;
     const { error } = await sb.from('comments').insert({ post_id: pid, body, parent_id: replyTo });
     if (error) { $('#csend').disabled = false; return fail(error, '发送失败'); }
@@ -562,8 +565,8 @@ function openComposer(post) {
     <h3>${editing ? '编辑内容' : '发布'}</h3>
     <div class="seg" id="ckind">${Object.entries(KIND).map(([v, l]) => `<label><input type="radio" name="k" value="${v}" ${st.kind === v ? 'checked' : ''}>${l}</label>`).join('')}</div>
     <div id="ctitlew"><label class="f">标题</label><input type="text" id="ctitle" maxlength="100" value="${esc(post?.title || '')}"></div>
-    <label class="f">内容 <small>（支持 **粗体** *斜体* ~~删除线~~ \`代码\`；直接贴 B站/Steam/YouTube/图片链接会自动出预览；@用户名 会通知对方）</small></label>
-    <textarea id="cbody2">${esc(post?.body || '')}</textarea>
+    <label class="f">内容 <small>（选中文字后点工具栏改样式；直接贴 B站/Steam/YouTube/图片链接会自动出预览；@用户名 会通知对方）</small></label>
+    <div id="cbody2w"></div>
     <div id="ccolorw"><label class="f">便利贴颜色</label><div class="swatches">${NOTE_COLORS.map(c => `<span class="sw ${c === st.color ? 'on' : ''}" data-c="${c}" style="background:${c}"></span>`).join('')}</div></div>
     <label class="f">标签（回车添加；没有的标签会自动新建，同义标签会自动归到主标签）</label>
     <div class="chips" id="ctags"></div>
@@ -577,6 +580,7 @@ function openComposer(post) {
       <label class="f">提醒这些人</label>${pickUsers('nu', post?.notify_users)}<label class="f">提醒这些身份组</label>${pickGroups('ng', post?.notify_groups)}
       ${editing ? '<small>注：编辑已发布的内容不会重新发送提醒。</small>' : ''}</details>
     <div class="row" style="margin-top:16px;justify-content:flex-end"><button class="btn" id="ccancel">取消</button><button class="btn primary" id="csave">${editing ? '保存' : '发布'}</button></div>`);
+  const ed = createEditor($('#cbody2w', m), { value: post?.body || '', usernames: usernames(), placeholder: '想说点什么…' });
   const sync = () => {
     st.kind = $('input[name=k]:checked', m).value;
     $('#ctitlew', m).classList.toggle('hide', st.kind !== 'post'); $('#ccolorw', m).classList.toggle('hide', st.kind !== 'note');
@@ -593,7 +597,7 @@ function openComposer(post) {
   $('#ccancel', m).onclick = () => m.close();
   $('#csave', m).onclick = async () => {
     addTag(tin.value); tin.value = '';
-    const body = $('#cbody2', m).value.trim(), title = $('#ctitle', m).value.trim(), vis = $('#cvis', m).value;
+    const body = ed.getValue(), title = $('#ctitle', m).value.trim(), vis = $('#cvis', m).value;
     if (!body && !title) return toast('写点什么吧');
     const row = { kind: st.kind, title: st.kind === 'post' ? (title || null) : null, body, color: st.kind === 'note' ? st.color : null,
       warning: $('#cwarn', m).value.trim() || null,
@@ -696,7 +700,7 @@ async function viewProfile(username) {
   <div class="card"><div class="row" style="align-items:flex-start">${avatarHtml(p, 84)}
     <div class="grow"><h2 style="margin:0">${esc(p.display_name || p.username)} ${roleBadges(p.id)}</h2>
       <div class="muted">@${esc(p.username)} · 加入于 ${new Date(p.created_at).toLocaleDateString('zh-CN')}${p.invited_by && S.pById.get(p.invited_by) ? ` · 由 ${esc(nameOf(p.invited_by))} 邀请` : ''}</div>
-      ${p.signature ? `<p style="margin:.5em 0">✎ ${renderBody(p.signature, [])}</p>` : ''}
+      ${p.signature ? `<p style="margin:.5em 0">✎ ${renderInline(p.signature)}</p>` : ''}
     </div></div>
     ${p.bio ? `<div class="post-body" style="margin-top:8px">${renderBody(p.bio, usernames())}</div>` : ''}
     <div class="row" style="margin-top:10px">${mine ? '<a class="btn" href="#/settings">编辑资料</a>' : `
@@ -888,7 +892,7 @@ async function viewSettings() {
   <div class="card"><h3>个人资料</h3>
     <label class="f">昵称</label><input type="text" id="sdn" maxlength="30" value="${esc(me.display_name || '')}">
     <label class="f">个性签名</label><input type="text" id="ssig" maxlength="80" value="${esc(me.signature || '')}">
-    <label class="f">自我介绍</label><textarea id="sbio" style="min-height:80px">${esc(me.bio || '')}</textarea>
+    <label class="f">自我介绍</label><div id="sbiow"></div>
     <p><button class="btn primary" id="ssaveprof">保存资料</button></p></div>
 
   <div class="card"><h3>头像</h3><div class="row" style="align-items:flex-start"><div id="avprev"></div><div class="grow">
@@ -936,8 +940,9 @@ async function viewSettings() {
     <p><button class="btn danger" id="logout">退出登录</button></p></div>`;
 
   // --- 资料
+  const bio = createEditor($('#sbiow'), { value: me.bio || '', usernames: usernames(), placeholder: '介绍一下自己…' });
   $('#ssaveprof').onclick = async () => {
-    const { error } = await sb.from('profiles').update({ display_name: $('#sdn').value.trim() || me.username, signature: $('#ssig').value.trim(), bio: $('#sbio').value.trim() }).eq('id', me.id);
+    const { error } = await sb.from('profiles').update({ display_name: $('#sdn').value.trim() || me.username, signature: $('#ssig').value.trim(), bio: bio.getValue() }).eq('id', me.id);
     if (error) return fail(error); await loadPeople(); toast('已保存');
   };
   // --- 头像
@@ -1205,6 +1210,16 @@ document.addEventListener('click', async e => {
   if (el.dataset.close) el.closest('.modal-bg')?.remove();
   try { await ACT[el.dataset.act](el); } catch (err) { fail(err); }
 });
+
+// 黑块遮挡：点击显示，再点一次盖回去（里面的链接要显示后才能点）
+function toggleSpoiler(e) {
+  const sp = e.target.closest?.('.spoiler'); if (!sp) return;
+  if (sp.classList.contains('open') && e.target.closest('a')) return;
+  e.preventDefault();
+  sp.classList.toggle('open');
+}
+document.addEventListener('click', toggleSpoiler);
+document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.classList?.contains('spoiler')) toggleSpoiler(e); });
 
 // ================= go =================
 sb.auth.onAuthStateChange(ev => { if (ev === 'SIGNED_OUT') { clearInterval(S.timer); S.me = null; showAuth(); } });

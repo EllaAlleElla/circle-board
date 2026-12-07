@@ -350,6 +350,18 @@ create trigger guard_profile_t before update on profiles for each row execute fu
 -- =====================================================================
 -- 通知：@ / 提醒 / 评论 / 回复 / 点赞 / 定时提醒
 -- =====================================================================
+-- 摘要：遮挡内容换成方块、去掉格式记号；带内容提示的只显示提示语
+create or replace function plain_snippet(t text) returns text
+language sql immutable as $$
+  select regexp_replace(regexp_replace(coalesce(t, ''), '\|\|[^\n]+?\|\|', '▇▇▇', 'g'), '\*+|__|~~|`|\\(?=.)', '', 'g')
+$$;
+
+create or replace function post_snippet(title text, body text, warning text) returns text
+language sql immutable as $$
+  select left(case when coalesce(warning, '') <> '' then '⚠ ' || warning
+                   else trim(coalesce(title, '') || ' ' || plain_snippet(body)) end, 80)
+$$;
+
 create or replace function notify_on_post() returns trigger
 language plpgsql security definer set search_path = public as $$
 declare r record;
@@ -364,7 +376,7 @@ begin
   loop
     if can_see_for(new.id, r.uid) then
       insert into notifications (user_id, type, from_id, post_id, snippet)
-      values (r.uid, r.typ, new.author_id, new.id, left(coalesce(new.title, '') || ' ' || new.body, 80));
+      values (r.uid, r.typ, new.author_id, new.id, post_snippet(new.title, new.body, new.warning));
     end if;
   end loop;
   return new;
@@ -386,7 +398,7 @@ begin
   loop
     if can_see_for(new.post_id, r.uid) then
       insert into notifications (user_id, type, from_id, post_id, comment_id, snippet)
-      values (r.uid, r.typ, new.author_id, new.post_id, new.id, left(new.body, 80));
+      values (r.uid, r.typ, new.author_id, new.post_id, new.id, left(plain_snippet(new.body), 80));
     end if;
   end loop;
   return new;
@@ -494,7 +506,7 @@ begin
       insert into notifications (user_id, type, from_id, post_id, snippet)
       values (r.target_id, 'timer', r.creator_id, r.post_id,
               left(coalesce(nullif(r.note, ''),
-                   (select coalesce(title, '') || ' ' || body from posts where id = r.post_id), '提醒'), 80));
+                   (select post_snippet(title, body, warning) from posts where id = r.post_id), '提醒'), 80));
       n := n + 1;
     end if;
   end loop;

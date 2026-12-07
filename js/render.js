@@ -1,27 +1,61 @@
 // 文本渲染、外链预览、头像
+import { parseMarkup } from './markup.js';
 export const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const reEsc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-const URL_SPLIT = /(https?:\/\/[^\s<>"'，。！？、）)】」]+)/g;
+const TAGS = { '**': ['<b>', '</b>'], '*': ['<i>', '</i>'], '__': ['<u>', '</u>'], '~~': ['<s>', '</s>'] };
+const SPOILER = ['<span class="spoiler" tabindex="0" title="点击显示/遮挡"><span>', '</span></span>'];
 
-// 轻量格式：**粗体** *斜体* ~~删除~~ `代码`，链接自动识别，@用户名 高亮
-export function renderBody(text, usernames = []) {
-  const names = [...usernames].sort((a, b) => b.length - a.length).map(n => reEsc(esc(n)));
-  const mre = names.length ? new RegExp('@(?:' + names.join('|') + ')', 'gi') : null;
-  return String(text ?? '').split(URL_SPLIT).map((p, i) => {
-    if (i % 2) return `<a href="${esc(p)}" target="_blank" rel="noopener noreferrer">${esc(p)}</a>`;
-    let h = esc(p)
-      .replace(/`([^`\n]+)`/g, '<code>$1</code>')
-      .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
-      .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<i>$2</i>')
-      .replace(/~~([^~\n]+)~~/g, '<s>$1</s>');
-    if (mre) h = h.replace(mre, m => `<span class="mention">${m}</span>`);
-    return h;
-  }).join('');
+function runsToHtml(runs, { mre, editor }) {
+  let out = '', stack = [];
+  const tag = d => d === '||' ? (editor ? ['<mark>', '</mark>'] : SPOILER) : TAGS[d];
+  for (const r of runs) {
+    const want = ['||', '__', '~~', '**', '*'].filter(d => r.m.includes(d));
+    let k = 0; while (k < stack.length && stack[k] === want[k]) k++;
+    out += stack.slice(k).reverse().map(d => tag(d)[1]).join('') + want.slice(k).map(d => tag(d)[0]).join('');
+    stack = want;
+    let h = esc(r.t);
+    if (r.m.includes('`')) h = `<code>${h}</code>`;
+    else if (r.url && !editor) h = `<a href="${h}" target="_blank" rel="noopener noreferrer">${h}</a>`;
+    else if (mre) h = h.replace(mre, m => `<span class="mention">${m}</span>`);
+    out += h;
+  }
+  return out + stack.reverse().map(d => tag(d)[1]).join('');
 }
 
+export function linesToHtml(lines, opts = {}) {
+  let out = '', open = '';
+  const WRAP = { q: 'blockquote', ul: 'ul', ol: 'ol' };
+  for (const l of lines) {
+    const wrap = WRAP[l.type] || '';
+    if (wrap !== open) {
+      if (open) out += `</${open}>`;
+      if (wrap) out += wrap === 'ol' ? `<ol start="${l.num || 1}">` : `<${wrap}>`;
+      open = wrap;
+    }
+    const inner = runsToHtml(l.runs, opts) || '<br>';
+    out += l.type === 'h' ? `<h4>${inner}</h4>` : (l.type === 'ul' || l.type === 'ol') ? `<li>${inner}</li>` : `<div>${inner}</div>`;
+  }
+  return out + (open ? `</${open}>` : '');
+}
+
+const mentionRe = names => names.length
+  ? new RegExp('@(?:' + [...names].sort((a, b) => b.length - a.length).map(n => reEsc(esc(n))).join('|') + ')', 'gi') : null;
+
+// 正文：支持格式、遮挡、链接、@用户名高亮
+export function renderBody(text, usernames = []) {
+  return linesToHtml(parseMarkup(text), { mre: mentionRe(usernames) });
+}
+// 单行场合（个性签名）
+export function renderInline(text) {
+  return parseMarkup(String(text ?? '').replace(/\n/g, ' '))[0].runs.length
+    ? runsToHtml(parseMarkup(String(text).replace(/\n/g, ' '))[0].runs, {}) : '';
+}
+
+// 链接预览用：遮挡起来的链接不生成预览，免得剧透
 export function extractUrls(text) {
-  return [...new Set(String(text ?? '').match(/https?:\/\/[^\s<>"'，。！？、）)】」]+/g) || [])].slice(0, 4);
+  const urls = parseMarkup(text).flatMap(l => l.runs.filter(r => r.url && !r.m.includes('||')).map(r => r.t));
+  return [...new Set(urls)].slice(0, 4);
 }
 
 const SITE_LABELS = {
