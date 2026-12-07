@@ -237,3 +237,5 @@ main.wide { max-width: 1140px; }
 /* ============ 正文中间的图片 / 附件 ============ */
 .post-body .gallery, .post-body .file-row { white-space: normal; }
 .post-body.clamp.media { max-height: 560px; }
+
+.gallery.one figure { justify-self: start; width: fit-content; max-width: 100%; }
