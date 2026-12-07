@@ -109,6 +109,7 @@ create table if not exists posts (
   updated_at      timestamptz default now()
 );
 alter table posts add column if not exists warning text;     -- 内容提示：填写后，别人需点击同意才会展开
+alter table posts add column if not exists html text check (char_length(html) <= 100000);   -- 自定义 HTML/CSS（前端隔离显示）
 create index if not exists posts_created_idx on posts (created_at desc);
 create index if not exists posts_author_idx  on posts (author_id);
 

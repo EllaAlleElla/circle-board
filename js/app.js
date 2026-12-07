@@ -2,7 +2,7 @@ import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js
 import { SUPABASE_URL, SUPABASE_ANON_KEY, SITE_NAME } from './config.js';
 import { createEditor } from './editor.js';
 import { plainText } from './markup.js';
-import { esc, renderBody, renderInline, extractUrls, previewHtml, avatarHtml, avatarUrl, AVATAR_STYLES, timeAgo } from './render.js';
+import { esc, renderBody, renderInline, extractUrls, htmlFrame, fitFrame, previewHtml, avatarHtml, avatarUrl, AVATAR_STYLES, timeAgo } from './render.js';
 import { PUSH_KINDS, GUIDES, randomTopic } from './guides.js';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
@@ -364,6 +364,7 @@ function postCard(p, { detail = false } = {}) {
     ${p.title ? `<a class="post-title" href="#/post/${p.id}">${esc(p.title)}</a>` : ''}
     <div class="post-body ${long ? 'clamp' : ''}">${renderBody(p.body, usernames())}</div>
     ${long ? `<a href="#/post/${p.id}">查看全文 →</a>` : ''}
+    ${p.html ? htmlFrame(p.html, { full: detail }) + (detail ? '' : `<a class="html-more hide" href="#/post/${p.id}">查看全文 →</a>`) : ''}
     ${urls.map(previewHtml).join('')}`;
   return `<article class="card post kind-${p.kind} ${p.pinned ? 'pinned' : ''}" data-pid="${p.id}" ${style}>
     ${p.pinned ? '<span class="pin-mark">📌</span>' : ''}
@@ -568,6 +569,10 @@ function openComposer(post) {
     <label class="f">内容 <small>（选中文字后点工具栏改样式；直接贴 B站/Steam/YouTube/图片链接会自动出预览；@用户名 会通知对方）</small></label>
     <div id="cbody2w"></div>
     <div id="ccolorw"><label class="f">便利贴颜色</label><div class="swatches">${NOTE_COLORS.map(c => `<span class="sw ${c === st.color ? 'on' : ''}" data-c="${c}" style="background:${c}"></span>`).join('')}</div></div>
+    <details ${post?.html ? 'open' : ''}><summary>🎨 自定义 HTML / CSS（可选）</summary>
+      <small>显示在正文下方，样式只在这一条内容里生效。可以写 &lt;style&gt;；脚本（JavaScript）和表单不会运行。</small>
+      <textarea id="chtml" class="code-input" spellcheck="false" maxlength="100000" placeholder="<style>\n  .card { padding: 12px; border: 2px dashed tomato; }\n</style>\n<div class=&quot;card&quot;>你好</div>">${esc(post?.html || '')}</textarea>
+      <small>预览：</small><div id="chtmlprev"></div></details>
     <label class="f">标签（回车添加；没有的标签会自动新建，同义标签会自动归到主标签）</label>
     <div class="chips" id="ctags"></div>
     <input type="text" id="ctagin" list="taglist" placeholder="例如：星露谷物语" style="margin-top:6px">
@@ -581,6 +586,11 @@ function openComposer(post) {
       ${editing ? '<small>注：编辑已发布的内容不会重新发送提醒。</small>' : ''}</details>
     <div class="row" style="margin-top:16px;justify-content:flex-end"><button class="btn" id="ccancel">取消</button><button class="btn primary" id="csave">${editing ? '保存' : '发布'}</button></div>`);
   const ed = createEditor($('#cbody2w', m), { value: post?.body || '', usernames: usernames(), placeholder: '想说点什么…' });
+  let prevTimer;
+  const preview = () => { const v = $('#chtml', m).value; $('#chtmlprev', m).innerHTML = v.trim() ? htmlFrame(v, { full: true }) : ''; };
+  $('#chtml', m).addEventListener('input', () => { clearTimeout(prevTimer); prevTimer = setTimeout(preview, 400); });
+  $('#chtml', m).closest('details').addEventListener('toggle', preview);
+  preview();
   const sync = () => {
     st.kind = $('input[name=k]:checked', m).value;
     $('#ctitlew', m).classList.toggle('hide', st.kind !== 'post'); $('#ccolorw', m).classList.toggle('hide', st.kind !== 'note');
@@ -598,11 +608,13 @@ function openComposer(post) {
   $('#csave', m).onclick = async () => {
     addTag(tin.value); tin.value = '';
     const body = ed.getValue(), title = $('#ctitle', m).value.trim(), vis = $('#cvis', m).value;
-    if (!body && !title) return toast('写点什么吧');
+    const html = $('#chtml', m).value.trim();
+    if (!body && !title && !html) return toast('写点什么吧');
     const row = { kind: st.kind, title: st.kind === 'post' ? (title || null) : null, body, color: st.kind === 'note' ? st.color : null,
       warning: $('#cwarn', m).value.trim() || null,
       visibility: vis, audience_users: vis === 'custom' ? checked(m, 'au') : [], audience_groups: vis === 'custom' ? checked(m, 'ag') : [],
       notify_users: checked(m, 'nu'), notify_groups: checked(m, 'ng') };
+    if (html || post?.html) row.html = html || null;
     if (vis === 'custom' && !row.audience_users.length && !row.audience_groups.length) return toast('请至少选一个可见的人或身份组');
     $('#csave', m).disabled = true;
     try {
@@ -1099,7 +1111,7 @@ async function adminView(pid) {
   const m = modal(`<div class="chip" style="background:#fde8c8;color:#7a4a00">🛡 管理员查看 · 这次查看已记入日志</div>
     <h3 style="margin-top:8px">${esc(nameOf(p.author_id))} · ${KIND[p.kind]} · ${VIS[p.visibility]}</h3>
     ${p.warning ? `<p>⚠ 内容提示：${esc(p.warning)}</p>` : ''}${p.title ? `<h3>${esc(p.title)}</h3>` : ''}
-    <div class="post-body">${renderBody(p.body, usernames())}</div>
+    <div class="post-body">${renderBody(p.body, usernames())}</div>${p.html ? htmlFrame(p.html, { full: true }) : ''}
     <h3 style="margin-top:14px">评论 ${cs.length}</h3>
     ${cs.map(c => `<div class="row" style="padding:4px 0;border-top:1px solid var(--line)"><div class="grow"><b>${esc(nameOf(c.author_id))}</b> <small>${fmtTime(c.created_at)}</small><div class="post-body">${renderBody(c.body, usernames())}</div></div>
       <button class="btn sm danger" data-act="adelcmt" data-id="${c.id}">删除</button></div>`).join('') || '<small>没有评论</small>'}
@@ -1220,6 +1232,9 @@ function toggleSpoiler(e) {
 }
 document.addEventListener('click', toggleSpoiler);
 document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.classList?.contains('spoiler')) toggleSpoiler(e); });
+
+// 自定义 HTML 的隔离框加载完后调整高度（load 不冒泡，用捕获阶段）
+document.addEventListener('load', e => { if (e.target.classList?.contains('custom-html')) fitFrame(e.target); }, true);
 
 // ================= go =================
 sb.auth.onAuthStateChange(ev => { if (ev === 'SIGNED_OUT') { clearInterval(S.timer); S.me = null; showAuth(); } });

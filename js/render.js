@@ -52,6 +52,35 @@ export function renderInline(text) {
     ? runsToHtml(parseMarkup(String(text).replace(/\n/g, ' '))[0].runs, {}) : '';
 }
 
+// ---------- 自定义 HTML / CSS ----------
+// 安全要点：放进隔离框（iframe），sandbox 里绝对不能加 allow-scripts。
+// 否则任何人发的帖子都能读走看帖人的登录凭证（和 allow-same-origin 同时开等于没隔离）。
+// allow-same-origin 只是为了让外层能量出内容高度；脚本被禁用，所以里面什么也执行不了。
+const FRAME_HEAD = `<!doctype html><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline' https:; img-src https: data:; font-src https: data:; media-src https: data:; form-action 'none'">
+<base target="_blank">
+<style>html{overflow-wrap:anywhere}body{margin:0;display:flow-root;line-height:1.6}img,video,table{max-width:100%}</style>`;
+
+export function htmlFrame(code, { full = false } = {}) {
+  return `<iframe class="custom-html" data-max="${full ? 20000 : 360}" sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox" referrerpolicy="no-referrer" title="自定义内容" srcdoc="${esc(FRAME_HEAD + code)}"></iframe>`;
+}
+
+// 让隔离框沿用当前主题的字体颜色，并按内容调整高度
+export function fitFrame(frame) {
+  const doc = frame.contentDocument; if (!doc?.body) return;
+  const outer = getComputedStyle(frame);
+  Object.assign(doc.documentElement.style, { color: outer.color, fontFamily: outer.fontFamily, fontSize: outer.fontSize, colorScheme: outer.colorScheme });
+  const fit = () => {
+    const h = Math.ceil(doc.body.getBoundingClientRect().height), max = +frame.dataset.max;
+    frame.style.height = Math.min(h, max) + 'px';
+    const more = frame.nextElementSibling;
+    if (more?.classList.contains('html-more')) more.classList.toggle('hide', h <= max);
+  };
+  fit();
+  // 隔离框里不能运行脚本，展开 <details> 之类的变化收不到通知，所以定时量一下；框被移除后自动停止
+  const timer = setInterval(() => frame.isConnected && frame.contentDocument === doc ? fit() : clearInterval(timer), 400);
+}
+
 // 链接预览用：遮挡起来的链接不生成预览，免得剧透
 export function extractUrls(text) {
   const urls = parseMarkup(text).flatMap(l => l.runs.filter(r => r.url && !r.m.includes('||')).map(r => r.t));
