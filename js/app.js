@@ -480,7 +480,8 @@ function drawSide() {
   const el = $('#side'); if (!el) return;
   const open = S.todos.filter(t => !t.done), done = S.todos.filter(t => t.done);
   const mineRem = S.reminders.filter(r => r.creator_id === S.me.id);
-  el.innerHTML = `<h3>☑ 待办 <small>${open.length}</small></h3>
+  el.innerHTML = `<button class="side-toggle" onclick="this.parentNode.classList.toggle('open')">☑ 待办 ${open.length} · ⏰ 提醒 ${mineRem.length}<span></span></button>
+    <h3>☑ 待办 <small>${open.length}</small></h3>
     ${open.map(t => `<div class="todo"><input type="checkbox" data-act="todone" data-id="${t.id}"><div class="grow">${t.post_id ? `<a href="#/post/${t.post_id}">${esc(t.text || '查看内容')}</a>` : esc(t.text)}</div>
       <a href="javascript:void 0" class="muted" data-act="tododel" data-id="${t.id}" title="删除">×</a></div>`).join('') || '<small>没有待办。点帖子上的 ☑ 可以加进来。</small>'}
     <input type="text" id="todonew" placeholder="＋ 添加待办，回车" style="margin-top:8px">
@@ -857,11 +858,11 @@ async function viewPeople() {
   const memberChips = g => S.members.filter(m => m.group_id === g.id).map(m => `<span class="chip">${esc(nameOf(m.user_id))}<button data-act="rmmember" data-g="${g.id}" data-u="${m.user_id}">×</button></span>`).join('') || '<small>暂无成员</small>';
   $('#view').innerHTML = `
   <div class="card"><h2>成员与好友</h2><p class="muted">下面是站里的所有成员。<b>想加好友：在那个人右边的下拉框里选“好友”</b>，立即生效，不需要对方同意。点头像或名字可以进 ta 的主页。这里设置的关系只有你自己看得到。“好友”决定了你发的“仅好友”内容谁能看；“关注”用于首页筛选。备注只有你能看到。</p>
-    ${others.map(p => { const r = S.rel.get(p.id); return `<div class="row" style="padding:6px 0;border-top:1px solid var(--line)">
+    ${others.map(p => { const r = S.rel.get(p.id); return `<div class="member">
       <a href="#/u/${encodeURIComponent(p.username)}">${avatarHtml(p, 38)}</a>
-      <div class="grow"><a href="#/u/${encodeURIComponent(p.username)}"><b>${esc(p.display_name || p.username)}</b></a> ${roleBadges(p.id)}${S.mutes.user.has(p.id) ? ' 🚫' : ''}<br><small>${esc(p.signature || '@' + p.username)}</small></div>
-      <input type="text" class="inline" style="width:130px" placeholder="备注" value="${esc(r?.note || '')}" data-note="${p.id}">
-      <select class="inline" data-relsel="${p.id}"><option value="">无关系</option><option value="follow" ${r?.kind === 'follow' ? 'selected' : ''}>关注</option><option value="friend" ${r?.kind === 'friend' ? 'selected' : ''}>好友</option></select></div>`; }).join('') || '<p class="muted">还没有其他人，把网址和邀请链接发给朋友吧</p>'}
+      <div class="member-info"><a href="#/u/${encodeURIComponent(p.username)}"><b>${esc(p.display_name || p.username)}</b></a> ${roleBadges(p.id)}${S.mutes.user.has(p.id) ? ' 🚫' : ''}<br><small>${esc(p.signature || '@' + p.username)}</small></div>
+      <div class="member-ctl"><input type="text" placeholder="备注" value="${esc(r?.note || '')}" data-note="${p.id}">
+      <select class="inline" data-relsel="${p.id}"><option value="">无关系</option><option value="follow" ${r?.kind === 'follow' ? 'selected' : ''}>关注</option><option value="friend" ${r?.kind === 'friend' ? 'selected' : ''}>好友</option></select></div></div>`; }).join('') || '<p class="muted">还没有其他人，把网址和邀请链接发给朋友吧</p>'}
   </div>
   <div class="card"><h2>我的身份组</h2><p class="muted">身份组可以用来：①发内容时选择“仅这个组可见”；②一次提醒整组人；③勾选“显示为头衔”后，会作为徽章显示在成员名字旁边。</p>
     ${mine.map(g => `<div style="padding:8px 0;border-top:1px solid var(--line)">
