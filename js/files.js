@@ -20,7 +20,7 @@ export function initFiles(client) {
 export const clearFileCache = () => cache.clear();
 
 export const sizeText = n => n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
-const isImage = f => IMG.test(f.type || '');
+export const isImage = f => IMG.test(f.type || '');
 
 export function filesHtml(files) {
   if (!Array.isArray(files) || !files.length) return '';
@@ -33,9 +33,9 @@ export function filesHtml(files) {
       <button class="btn sm" ${dl(f)}>下载</button></div>`).join('');
 }
 
-// 页面上出现新的图片占位时，批量换取临时访问链接
-async function hydrate() {
-  const nodes = [...document.querySelectorAll('img[data-img]:not([data-done])')];
+// 页面（或自定义内容的隔离框）里出现新的图片占位时，批量换取临时访问链接
+export async function hydrate(root = document) {
+  const nodes = [...root.querySelectorAll('img[data-img]:not([data-done])')];
   if (!nodes.length) return;
   nodes.forEach(n => { n.dataset.done = '1'; });
   const need = [...new Set(nodes.map(n => n.dataset.img))].filter(p => !(cache.get(p)?.exp > Date.now()));

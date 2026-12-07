@@ -159,8 +159,38 @@ export function createEditor(host, { value = '', placeholder = '', compact = fal
   body.addEventListener('drop', e => e.preventDefault());
   document.addEventListener('selectionchange', refresh);
 
+  // 记住最后一次光标位置，点编辑器外面的按钮插入时用
+  let last = null;
+  const remember = () => {
+    if (!body.isConnected) return document.removeEventListener('selectionchange', remember);
+    const s = selection(); if (s) last = s.getRangeAt(0).cloneRange();
+  };
+  document.addEventListener('selectionchange', remember);
+
+  // 在光标所在行的下面插入单独的一行。直接按“行”操作，避免浏览器换行命令多出空行
+  function insertLine(text) {
+    const FLAG = '';
+    const flag = document.createTextNode(FLAG);
+    if (last && body.contains(last.startContainer)) {
+      const r = document.createRange(); r.setStart(last.startContainer, last.startOffset); r.collapse(true); r.insertNode(flag);
+    } else (body.lastElementChild || body).append(flag);
+    const lines = domToLines(body);
+    let at = lines.findIndex(l => l.runs.some(x => x.t.includes(FLAG)));
+    if (at < 0) at = lines.length - 1;
+    lines.forEach(l => { l.runs = l.runs.map(x => ({ ...x, t: x.t.split(FLAG).join('') })).filter(x => x.t); });
+    const added = { type: 'p', runs: [{ t: text, m: [] }] };
+    if (lines[at] && !lines[at].runs.length) lines[at] = added;       // 光标在空行：直接用这一行
+    else lines.splice(++at, 0, added);
+    setValue(toMarkup(lines, usernames));
+    // 光标放到刚插入那行的末尾，连续插入时按顺序往下排
+    const nth = lines.slice(0, at).filter(l => l.runs.map(x => x.t).join('') === text).length;
+    const el = [...body.querySelectorAll('div')].filter(d => d.textContent === text)[nth];
+    if (el) { body.focus(); caret(el.firstChild, el.firstChild.length); last = getSelection().getRangeAt(0).cloneRange(); }
+  }
+
   setValue(value);
   return {
+    insertLine,
     getValue: () => toMarkup(domToLines(body), usernames).trim(),
     setValue,
     focus: () => body.focus(),

@@ -1,7 +1,8 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
 import { SUPABASE_URL, SUPABASE_ANON_KEY, SITE_NAME } from './config.js';
 import { createEditor } from './editor.js';
-import { MAX_FILES, MAX_SIZE, initFiles, clearFileCache, filesHtml, sizeText, prepare, uploadFile, downloadFile, removeFiles, removePostFiles, removeUserFiles } from './files.js';
+import { layoutPost, renumber } from './layout.js';
+import { MAX_FILES, MAX_SIZE, initFiles, clearFileCache, filesHtml, isImage, hydrate, sizeText, prepare, uploadFile, downloadFile, removeFiles, removePostFiles, removeUserFiles } from './files.js';
 import { plainText } from './markup.js';
 import { esc, renderBody, renderInline, extractUrls, htmlFrame, fitFrame, previewHtml, avatarHtml, avatarUrl, AVATAR_STYLES, timeAgo } from './render.js';
 import { PUSH_KINDS, GUIDES, randomTopic } from './guides.js';
@@ -359,16 +360,17 @@ function postCard(p, { detail = false } = {}) {
   const mine = p.author_id === S.me.id;
   const gated = p.warning && !mine && !S.revealed.has(p.id);
   const long = !detail && (p.body.length > 420 || p.body.split('\n').length > 9);
+  const lay = layoutPost(p, usernames());
   const urls = extractUrls(p.title + ' ' + p.body).slice(0, detail ? 4 : 2);
   const style = p.kind === 'note' ? `style="--note:${esc(p.color || NOTE_COLORS[0])}"` : '';
   const bm = S.bm.has(p.id), td = S.todos.some(t => t.post_id === p.id && !t.done), sn = S.seen.has(p.id);
   const content = gated ? `<div class="cw"><b>⚠ 内容提示</b><div style="margin:6px 0">${esc(p.warning)}</div>
       <button class="btn sm" data-act="reveal" data-id="${p.id}">我已了解，展开查看</button></div>` : `
-    ${p.title ? `<a class="post-title" href="#/post/${p.id}">${esc(p.title)}</a>` : ''}
-    <div class="post-body ${long ? 'clamp' : ''}">${renderBody(p.body, usernames())}</div>
-    ${long ? `<a href="#/post/${p.id}">查看全文 →</a>` : ''}
-    ${p.html ? htmlFrame(p.html, { full: detail }) + (detail ? '' : `<a class="html-more hide" href="#/post/${p.id}">查看全文 →</a>`) : ''}
-    ${filesHtml(p.files)}
+    ${p.title && !lay.titleInFrame ? `<a class="post-title" href="#/post/${p.id}">${esc(p.title)}</a>` : ''}
+    ${lay.bodyInFrame ? '' : `<div class="post-body ${long ? 'clamp' : ''} ${lay.bodyHtml.includes('data-img') ? 'media' : ''}">${lay.bodyHtml}</div>
+    ${long ? `<a href="#/post/${p.id}">查看全文 →</a>` : ''}`}
+    ${p.html ? htmlFrame(lay.frameCode, { full: detail }) + (detail ? '' : `<a class="html-more hide" href="#/post/${p.id}">查看全文 →</a>`) : ''}
+    ${filesHtml(lay.rest)}
     ${urls.map(previewHtml).join('')}`;
   return `<article class="card post kind-${p.kind} ${p.pinned ? 'pinned' : ''}" data-pid="${p.id}" ${style}>
     ${p.pinned ? '<span class="pin-mark">📌</span>' : ''}
@@ -574,11 +576,12 @@ function openComposer(post) {
     <div id="cbody2w"></div>
     <div id="ccolorw"><label class="f">便利贴颜色</label><div class="swatches">${NOTE_COLORS.map(c => `<span class="sw ${c === st.color ? 'on' : ''}" data-c="${c}" style="background:${c}"></span>`).join('')}</div></div>
     <label class="f">图片和文件（最多 ${MAX_FILES} 个，单个不超过 ${sizeText(MAX_SIZE)}；也可以拖进来或直接粘贴截图）</label>
+    <small>想让图片/文件出现在正文中间：把光标放到那个位置，点文件旁的“插入正文”（会插入一行 #配图1）。没插入的显示在末尾。</small>
     <div id="cfiles"></div>
     <div class="row"><label class="btn sm">＋ 添加图片/文件<input type="file" id="cfilein" multiple hidden></label>
       <label><input type="checkbox" id="corig"> 图片保留原图（默认压缩，并去掉拍摄地点等信息）</label></div>
     <details ${post?.html ? 'open' : ''}><summary>🎨 自定义 HTML / CSS（可选）</summary>
-      <small>显示在正文下方，样式只在这一条内容里生效。可以写 &lt;style&gt;；脚本（JavaScript）和表单不会运行。</small>
+      <small>样式只在这一条内容里生效。可以写 &lt;style&gt;；脚本（JavaScript）和表单不会运行。<br>用 <code>{{标题}}</code> <code>{{正文}}</code> <code>{{配图1}}</code> 把帖子内容放进你的版式里（放进去的部分不会在上面重复显示）；不写占位符则代码显示在正文下方。</small>
       <textarea id="chtml" class="code-input" spellcheck="false" maxlength="100000" placeholder="<style>\n  .card { padding: 12px; border: 2px dashed tomato; }\n</style>\n<div class=&quot;card&quot;>你好</div>">${esc(post?.html || '')}</textarea>
       <small>预览：</small><div id="chtmlprev"></div></details>
     <label class="f">标签（回车添加；没有的标签会自动新建，同义标签会自动归到主标签）</label>
@@ -594,11 +597,19 @@ function openComposer(post) {
       ${editing ? '<small>注：编辑已发布的内容不会重新发送提醒。</small>' : ''}</details>
     <div class="row" style="margin-top:16px;justify-content:flex-end"><button class="btn" id="ccancel">取消</button><button class="btn primary" id="csave">${editing ? '保存' : '发布'}</button></div>`);
   const ed = createEditor($('#cbody2w', m), { value: post?.body || '', usernames: usernames(), placeholder: '想说点什么…' });
+  let prevTimer, preview = () => {};
+  function schedulePreview() { clearTimeout(prevTimer); prevTimer = setTimeout(() => preview(), 400); }
   const oldFiles = Array.isArray(post?.files) ? post.files : [];
   let kept = [...oldFiles], added = [];
+  // 第 i 个文件叫“配图几”还是“附件几”
+  const labelOf = i => {
+    const all = [...kept, ...added], img = isImage(all[i]);
+    return [img ? '配图' : '附件', all.slice(0, i + 1).filter(f => isImage(f) === img).length];
+  };
   const drawFiles = () => {
-    $('#cfiles', m).innerHTML = [...kept, ...added].map((f, i) => `<div class="file-row"><span class="file-ico">${/^image/.test(f.type) ? '🖼' : '📎'}</span>
-      <span class="grow"><b>${esc(f.name)}</b><small>${sizeText(f.size)}${i >= kept.length ? ' · 待上传' : ''}</small></span><button type="button" class="btn sm" data-rm="${i}">移除</button></div>`).join('');
+    $('#cfiles', m).innerHTML = [...kept, ...added].map((f, i) => `<div class="file-row"><span class="file-ico">${isImage(f) ? '🖼' : '📎'}</span>
+      <span class="grow"><b>${labelOf(i).join('')} · ${esc(f.name)}</b><small>${sizeText(f.size)}${i >= kept.length ? ' · 待上传' : ''}</small></span>
+      <button type="button" class="btn sm" data-ins="${i}">插入正文</button><button type="button" class="btn sm" data-rm="${i}">移除</button></div>`).join('');
   };
   const addFiles = list => {
     for (const f of list) {
@@ -606,23 +617,37 @@ function openComposer(post) {
       if (f.size > MAX_SIZE) { toast(`「${f.name}」超过 ${sizeText(MAX_SIZE)}，传不了`, 4000); continue; }
       added.push(f);
     }
-    drawFiles();
+    drawFiles(); schedulePreview();
   };
+  $('#cfiles', m).onmousedown = e => { if (e.target.closest('button')) e.preventDefault(); };   // 保住正文里的光标
   $('#cfiles', m).onclick = e => {
+    const ins = e.target.closest('[data-ins]');
+    if (ins) { ed.insertLine('#' + labelOf(+ins.dataset.ins).join('')); return schedulePreview(); }
     const b = e.target.closest('[data-rm]'); if (!b) return;
-    const i = +b.dataset.rm;
+    const i = +b.dataset.rm, [kind, num] = labelOf(i);
     i < kept.length ? kept.splice(i, 1) : added.splice(i - kept.length, 1);
-    drawFiles();
+    const next = renumber(ed.getValue(), $('#chtml', m).value, kind, num);
+    ed.setValue(next.body); $('#chtml', m).value = next.html;
+    drawFiles(); schedulePreview();
   };
   $('#cfilein', m).onchange = e => { addFiles([...e.target.files]); e.target.value = ''; };
   m.addEventListener('dragover', e => e.preventDefault());
   m.addEventListener('drop', e => { e.preventDefault(); addFiles([...e.dataTransfer.files]); });
   m.addEventListener('paste', e => { if (e.clipboardData.files.length) { e.preventDefault(); addFiles([...e.clipboardData.files]); } }, true);
   drawFiles();
-  let prevTimer;
-  const preview = () => { const v = $('#chtml', m).value; $('#chtmlprev', m).innerHTML = v.trim() ? htmlFrame(v, { full: true }) : ''; };
-  $('#chtml', m).addEventListener('input', () => { clearTimeout(prevTimer); prevTimer = setTimeout(preview, 400); });
-  $('#chtml', m).closest('details').addEventListener('toggle', preview);
+  const localUrls = new Map();
+  preview = () => {
+    const v = $('#chtml', m).value;
+    if (!v.trim()) { $('#chtmlprev', m).innerHTML = ''; return; }
+    const files = [...kept, ...added.map(f => {
+      if (!localUrls.has(f)) localUrls.set(f, URL.createObjectURL(f));
+      return { name: f.name, type: f.type, url: localUrls.get(f) };
+    })];
+    const draft = { title: $('#ctitle', m).value, body: ed.getValue(), html: v, files };
+    $('#chtmlprev', m).innerHTML = htmlFrame(layoutPost(draft, usernames()).frameCode, { full: true });
+  };
+  m.addEventListener('input', schedulePreview);
+  $('#chtml', m).closest('details').addEventListener('toggle', () => preview());
   preview();
   const sync = () => {
     st.kind = $('input[name=k]:checked', m).value;
@@ -1154,10 +1179,11 @@ async function viewAdmin() {
 async function adminView(pid) {
   const { data, error } = await sb.rpc('admin_view_post', { pid }); if (error) return fail(error);
   const p = data.post, cs = data.comments || [];
+  const lay = layoutPost(p, usernames());
   const m = modal(`<div class="chip" style="background:#fde8c8;color:#7a4a00">🛡 管理员查看 · 这次查看已记入日志</div>
     <h3 style="margin-top:8px">${esc(nameOf(p.author_id))} · ${KIND[p.kind]} · ${VIS[p.visibility]}</h3>
     ${p.warning ? `<p>⚠ 内容提示：${esc(p.warning)}</p>` : ''}${p.title ? `<h3>${esc(p.title)}</h3>` : ''}
-    <div class="post-body">${renderBody(p.body, usernames())}</div>${p.html ? htmlFrame(p.html, { full: true }) : ''}${filesHtml(p.files)}
+    <div class="post-body">${lay.bodyHtml}</div>${p.html ? htmlFrame(lay.frameCode, { full: true }) : ''}${filesHtml(lay.rest)}
     <h3 style="margin-top:14px">评论 ${cs.length}</h3>
     ${cs.map(c => `<div class="row" style="padding:4px 0;border-top:1px solid var(--line)"><div class="grow"><b>${esc(nameOf(c.author_id))}</b> <small>${fmtTime(c.created_at)}</small><div class="post-body">${renderBody(c.body, usernames())}</div></div>
       <button class="btn sm danger" data-act="adelcmt" data-id="${c.id}">删除</button></div>`).join('') || '<small>没有评论</small>'}
@@ -1292,7 +1318,7 @@ document.addEventListener('click', toggleSpoiler);
 document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.classList?.contains('spoiler')) toggleSpoiler(e); });
 
 // 自定义 HTML 的隔离框加载完后调整高度（load 不冒泡，用捕获阶段）
-document.addEventListener('load', e => { if (e.target.classList?.contains('custom-html')) fitFrame(e.target); }, true);
+document.addEventListener('load', e => { if (e.target.classList?.contains('custom-html')) { fitFrame(e.target); hydrate(e.target.contentDocument); } }, true);
 
 // ================= go =================
 sb.auth.onAuthStateChange(ev => { if (ev === 'SIGNED_OUT') { clearInterval(S.timer); S.me = null; showAuth(); } });

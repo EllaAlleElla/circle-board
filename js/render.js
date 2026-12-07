@@ -57,12 +57,15 @@ export function renderInline(text) {
 // 否则任何人发的帖子都能读走看帖人的登录凭证（和 allow-same-origin 同时开等于没隔离）。
 // allow-same-origin 只是为了让外层能量出内容高度；脚本被禁用，所以里面什么也执行不了。
 const FRAME_HEAD = `<!doctype html><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline' https:; img-src https: data:; font-src https: data:; media-src https: data:; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline' https:; img-src https: data: blob:; font-src https: data:; media-src https: data:; form-action 'none'">
 <base target="_blank">
-<style>html{overflow-wrap:anywhere}body{margin:0;display:flow-root;line-height:1.6}img,video,table{max-width:100%}</style>`;
+<style>html{overflow-wrap:anywhere}body{margin:0;display:flow-root;line-height:1.6}img,video,table{max-width:100%}
+.post-body{white-space:pre-wrap}.post-body h4{margin:.4em 0 .2em;font-size:1.15em}.post-body blockquote{margin:.3em 0;padding:2px 10px;border-left:3px solid currentColor}
+.post-body ul,.post-body ol{margin:.2em 0;padding-left:1.6em}.mention{font-weight:600}
+.spoiler{background:#000;cursor:pointer;padding:0 2px}.spoiler>span{opacity:0}.spoiler:focus{background:rgba(127,127,127,.25)}.spoiler:focus>span{opacity:1}</style>`;
 
 export function htmlFrame(code, { full = false } = {}) {
-  return `<iframe class="custom-html" data-max="${full ? 20000 : 360}" sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox" referrerpolicy="no-referrer" title="自定义内容" srcdoc="${esc(FRAME_HEAD + code)}"></iframe>`;
+  return `<iframe class="custom-html" data-max="${full ? 20000 : 520}" sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox" referrerpolicy="no-referrer" title="自定义内容" srcdoc="${esc(FRAME_HEAD + code)}"></iframe>`;
 }
 
 // 让隔离框沿用当前主题的字体颜色，并按内容调整高度
