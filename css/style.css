@@ -158,7 +158,7 @@ main.wide { max-width: 1140px; }
 .todo.done span { text-decoration: line-through; color: var(--muted); }
 .todo .grow { word-break: break-word; font-size: .93em; }
 .todo a { font-size: .85em; }
-@media (max-width: 900px) { .home { grid-template-columns: 1fr; } .side { position: static; max-height: none; order: -1; } }
+@media (max-width: 900px) { .home { grid-template-columns: minmax(0, 1fr); }   /* 不能写 1fr：长网址等会把整列撑得比屏幕宽 */ .side { position: static; max-height: none; order: -1; } }
 
 /* ============ v3：卡片上的小按钮 / 菜单 / 内容提示 / 屏蔽占位 ============ */
 .post-foot .ib { padding: 1px 8px; }
