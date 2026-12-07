@@ -1,6 +1,7 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
 import { SUPABASE_URL, SUPABASE_ANON_KEY, SITE_NAME } from './config.js';
 import { createEditor } from './editor.js';
+import { MAX_FILES, MAX_SIZE, initFiles, clearFileCache, filesHtml, sizeText, prepare, uploadFile, downloadFile, removeFiles, removePostFiles, removeUserFiles } from './files.js';
 import { plainText } from './markup.js';
 import { esc, renderBody, renderInline, extractUrls, htmlFrame, fitFrame, previewHtml, avatarHtml, avatarUrl, AVATAR_STYLES, timeAgo } from './render.js';
 import { PUSH_KINDS, GUIDES, randomTopic } from './guides.js';
@@ -8,6 +9,7 @@ import { PUSH_KINDS, GUIDES, randomTopic } from './guides.js';
 const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+initFiles(sb);
 
 // ================= 全局状态 =================
 const S = {
@@ -170,6 +172,7 @@ const snippetOf = p => (p.warning ? '⚠ ' + p.warning : (p.title ? p.title + ' 
 
 // ================= 登录 / 注册 =================
 async function showAuth() {
+  clearFileCache();
   const joinCode = decodeURIComponent((location.hash.match(/^#\/join\/([^/]+)/) || [])[1] || '');
   let needInvite = true;
   try { const { data } = await sb.rpc('registration_mode'); needInvite = data !== 'open'; } catch { }
@@ -365,6 +368,7 @@ function postCard(p, { detail = false } = {}) {
     <div class="post-body ${long ? 'clamp' : ''}">${renderBody(p.body, usernames())}</div>
     ${long ? `<a href="#/post/${p.id}">查看全文 →</a>` : ''}
     ${p.html ? htmlFrame(p.html, { full: detail }) + (detail ? '' : `<a class="html-more hide" href="#/post/${p.id}">查看全文 →</a>`) : ''}
+    ${filesHtml(p.files)}
     ${urls.map(previewHtml).join('')}`;
   return `<article class="card post kind-${p.kind} ${p.pinned ? 'pinned' : ''}" data-pid="${p.id}" ${style}>
     ${p.pinned ? '<span class="pin-mark">📌</span>' : ''}
@@ -569,6 +573,10 @@ function openComposer(post) {
     <label class="f">内容 <small>（选中文字后点工具栏改样式；直接贴 B站/Steam/YouTube/图片链接会自动出预览；@用户名 会通知对方）</small></label>
     <div id="cbody2w"></div>
     <div id="ccolorw"><label class="f">便利贴颜色</label><div class="swatches">${NOTE_COLORS.map(c => `<span class="sw ${c === st.color ? 'on' : ''}" data-c="${c}" style="background:${c}"></span>`).join('')}</div></div>
+    <label class="f">图片和文件（最多 ${MAX_FILES} 个，单个不超过 ${sizeText(MAX_SIZE)}；也可以拖进来或直接粘贴截图）</label>
+    <div id="cfiles"></div>
+    <div class="row"><label class="btn sm">＋ 添加图片/文件<input type="file" id="cfilein" multiple hidden></label>
+      <label><input type="checkbox" id="corig"> 图片保留原图（默认压缩，并去掉拍摄地点等信息）</label></div>
     <details ${post?.html ? 'open' : ''}><summary>🎨 自定义 HTML / CSS（可选）</summary>
       <small>显示在正文下方，样式只在这一条内容里生效。可以写 &lt;style&gt;；脚本（JavaScript）和表单不会运行。</small>
       <textarea id="chtml" class="code-input" spellcheck="false" maxlength="100000" placeholder="<style>\n  .card { padding: 12px; border: 2px dashed tomato; }\n</style>\n<div class=&quot;card&quot;>你好</div>">${esc(post?.html || '')}</textarea>
@@ -586,6 +594,31 @@ function openComposer(post) {
       ${editing ? '<small>注：编辑已发布的内容不会重新发送提醒。</small>' : ''}</details>
     <div class="row" style="margin-top:16px;justify-content:flex-end"><button class="btn" id="ccancel">取消</button><button class="btn primary" id="csave">${editing ? '保存' : '发布'}</button></div>`);
   const ed = createEditor($('#cbody2w', m), { value: post?.body || '', usernames: usernames(), placeholder: '想说点什么…' });
+  const oldFiles = Array.isArray(post?.files) ? post.files : [];
+  let kept = [...oldFiles], added = [];
+  const drawFiles = () => {
+    $('#cfiles', m).innerHTML = [...kept, ...added].map((f, i) => `<div class="file-row"><span class="file-ico">${/^image/.test(f.type) ? '🖼' : '📎'}</span>
+      <span class="grow"><b>${esc(f.name)}</b><small>${sizeText(f.size)}${i >= kept.length ? ' · 待上传' : ''}</small></span><button type="button" class="btn sm" data-rm="${i}">移除</button></div>`).join('');
+  };
+  const addFiles = list => {
+    for (const f of list) {
+      if (kept.length + added.length >= MAX_FILES) { toast(`最多 ${MAX_FILES} 个文件`); break; }
+      if (f.size > MAX_SIZE) { toast(`「${f.name}」超过 ${sizeText(MAX_SIZE)}，传不了`, 4000); continue; }
+      added.push(f);
+    }
+    drawFiles();
+  };
+  $('#cfiles', m).onclick = e => {
+    const b = e.target.closest('[data-rm]'); if (!b) return;
+    const i = +b.dataset.rm;
+    i < kept.length ? kept.splice(i, 1) : added.splice(i - kept.length, 1);
+    drawFiles();
+  };
+  $('#cfilein', m).onchange = e => { addFiles([...e.target.files]); e.target.value = ''; };
+  m.addEventListener('dragover', e => e.preventDefault());
+  m.addEventListener('drop', e => { e.preventDefault(); addFiles([...e.dataTransfer.files]); });
+  m.addEventListener('paste', e => { if (e.clipboardData.files.length) { e.preventDefault(); addFiles([...e.clipboardData.files]); } }, true);
+  drawFiles();
   let prevTimer;
   const preview = () => { const v = $('#chtml', m).value; $('#chtmlprev', m).innerHTML = v.trim() ? htmlFrame(v, { full: true }) : ''; };
   $('#chtml', m).addEventListener('input', () => { clearTimeout(prevTimer); prevTimer = setTimeout(preview, 400); });
@@ -609,7 +642,7 @@ function openComposer(post) {
     addTag(tin.value); tin.value = '';
     const body = ed.getValue(), title = $('#ctitle', m).value.trim(), vis = $('#cvis', m).value;
     const html = $('#chtml', m).value.trim();
-    if (!body && !title && !html) return toast('写点什么吧');
+    if (!body && !title && !html && !kept.length && !added.length) return toast('写点什么吧');
     const row = { kind: st.kind, title: st.kind === 'post' ? (title || null) : null, body, color: st.kind === 'note' ? st.color : null,
       warning: $('#cwarn', m).value.trim() || null,
       visibility: vis, audience_users: vis === 'custom' ? checked(m, 'au') : [], audience_groups: vis === 'custom' ? checked(m, 'ag') : [],
@@ -617,16 +650,29 @@ function openComposer(post) {
     if (html || post?.html) row.html = html || null;
     if (vis === 'custom' && !row.audience_users.length && !row.audience_groups.length) return toast('请至少选一个可见的人或身份组');
     $('#csave', m).disabled = true;
+    const uploaded = [];
+    let saved = false;
     try {
-      let id = post?.id;
+      const id = post?.id || crypto.randomUUID();          // 先定好编号，附件按编号归档
+      for (const [i, f] of added.entries()) {
+        $('#csave', m).textContent = `上传中 ${i + 1}/${added.length}…`;
+        uploaded.push(await uploadFile(S.me.id, id, await prepare(f, $('#corig', m).checked)));
+      }
+      if (uploaded.length || oldFiles.length) row.files = [...kept, ...uploaded];
       if (editing) { const { error } = await sb.from('posts').update({ ...row, updated_at: new Date().toISOString() }).eq('id', id); if (error) throw error; }
-      else { const { data, error } = await sb.from('posts').insert(row).select('id').single(); if (error) throw error; id = data.id; }
+      else { const { error } = await sb.from('posts').insert({ ...row, id }); if (error) throw error; }
+      saved = true;
+      await removeFiles(oldFiles.filter(f => !kept.includes(f)).map(f => f.path));
       const want = await resolveTags(st.tags), have = (post?.post_tags || []).map(x => x.tag_id);
       const add = want.filter(t => !have.includes(t)), del = have.filter(t => !want.includes(t));
       if (del.length) { const { error } = await sb.from('post_tags').delete().eq('post_id', id).in('tag_id', del); if (error) throw error; }
       if (add.length) { const { error } = await sb.from('post_tags').insert(add.map(tag_id => ({ post_id: id, tag_id }))); if (error) throw error; }
       m.close(); toast(editing ? '已保存' : '已发布'); route();
-    } catch (e) { $('#csave', m).disabled = false; fail(e, '保存失败'); }
+    } catch (e) {
+      if (saved) { m.close(); route(); return fail(e, '内容已发布，但标签或附件清理没有完成'); }
+      await removeFiles(uploaded.map(f => f.path));
+      $('#csave', m).disabled = false; $('#csave', m).textContent = editing ? '保存' : '发布'; fail(e, '保存失败');
+    }
   };
 }
 
@@ -1085,7 +1131,7 @@ async function viewAdmin() {
       if (reset) $('#aposts').innerHTML = '<table class="tbl"><tbody></tbody></table><p class="more"></p>';
       $('#aposts tbody').insertAdjacentHTML('beforeend', data.map(r => `<tr><td>${esc(nameOf(r.author_id))}</td><td>${KIND[r.kind]}</td><td>${VIS[r.visibility]}${r.visible ? '' : ' <small>（未对你开放）</small>'}</td>
         <td><small>${fmtTime(r.created_at)} · ${r.chars} 字</small></td>
-        <td style="text-align:right;white-space:nowrap"><button class="btn sm" data-act="aview" data-id="${r.id}">查看</button> <button class="btn sm danger" data-act="adelpost" data-id="${r.id}">删除</button></td></tr>`).join(''));
+        <td style="text-align:right;white-space:nowrap"><button class="btn sm" data-act="aview" data-id="${r.id}">查看</button> <button class="btn sm danger" data-act="adelpost" data-id="${r.id}" data-author="${r.author_id}">删除</button></td></tr>`).join(''));
       off += data.length;
       $('#aposts .more').innerHTML = data.length === 30 ? '<button class="btn" id="amore">加载更多</button>' : (off ? '' : '<span class="muted">没有内容</span>');
       $('#amore')?.addEventListener('click', () => load(false));
@@ -1111,17 +1157,25 @@ async function adminView(pid) {
   const m = modal(`<div class="chip" style="background:#fde8c8;color:#7a4a00">🛡 管理员查看 · 这次查看已记入日志</div>
     <h3 style="margin-top:8px">${esc(nameOf(p.author_id))} · ${KIND[p.kind]} · ${VIS[p.visibility]}</h3>
     ${p.warning ? `<p>⚠ 内容提示：${esc(p.warning)}</p>` : ''}${p.title ? `<h3>${esc(p.title)}</h3>` : ''}
-    <div class="post-body">${renderBody(p.body, usernames())}</div>${p.html ? htmlFrame(p.html, { full: true }) : ''}
+    <div class="post-body">${renderBody(p.body, usernames())}</div>${p.html ? htmlFrame(p.html, { full: true }) : ''}${filesHtml(p.files)}
     <h3 style="margin-top:14px">评论 ${cs.length}</h3>
     ${cs.map(c => `<div class="row" style="padding:4px 0;border-top:1px solid var(--line)"><div class="grow"><b>${esc(nameOf(c.author_id))}</b> <small>${fmtTime(c.created_at)}</small><div class="post-body">${renderBody(c.body, usernames())}</div></div>
       <button class="btn sm danger" data-act="adelcmt" data-id="${c.id}">删除</button></div>`).join('') || '<small>没有评论</small>'}
-    <div class="row" style="margin-top:14px"><button class="btn danger" data-act="adelpost" data-id="${p.id}">删除这条内容</button><span class="grow"></span><button class="btn" onclick="this.closest('.modal-bg').remove()">关闭</button></div>`);
+    <div class="row" style="margin-top:14px"><button class="btn danger" data-act="adelpost" data-id="${p.id}" data-author="${p.author_id}">删除这条内容</button><span class="grow"></span><button class="btn" onclick="this.closest('.modal-bg').remove()">关闭</button></div>`);
   return m;
 }
 
 // ================= 全局点击事件 =================
 const ACT = {
   compose: () => openComposer(),
+  download: el => downloadFile(el.dataset.path, el.dataset.name),
+  zoom(el) {
+    if (!el.src) return;
+    const m = modal(`<img class="zoomed" src="${esc(el.src)}" alt=""><div class="row" style="margin-top:10px"><span class="grow">${esc(el.dataset.name)}</span>
+      <button class="btn sm" data-act="download" data-path="${esc(el.dataset.path)}" data-name="${esc(el.dataset.name)}">下载</button>
+      <button class="btn sm" onclick="this.closest('.modal-bg').remove()">关闭</button></div>`);
+    m.querySelector('.modal').classList.add('wide-modal');
+  },
   async like(el) {
     const id = el.dataset.id, on = el.classList.contains('on');
     const { error } = on ? await sb.from('likes').delete().eq('post_id', id).eq('user_id', S.me.id) : await sb.from('likes').insert({ post_id: id });
@@ -1130,7 +1184,9 @@ const ACT = {
   async edit(el) { openComposer(await fetchPost(el.dataset.id)); },
   async del(el) {
     if (!confirm('确定删除？不能恢复。')) return;
+    const p = await fetchPost(el.dataset.id);
     const { error } = await sb.from('posts').delete().eq('id', el.dataset.id); if (error) return fail(error);
+    if (p?.files?.length) await removePostFiles(p.author_id, p.id);
     if (location.hash.startsWith('#/post/')) location.hash = '#/'; else $(`[data-pid="${el.dataset.id}"]`)?.remove();
   },
   async pin(el) {
@@ -1202,12 +1258,14 @@ const ACT = {
   async rmuser(el) {
     if (!confirm(`确定移除 ${nameOf(el.dataset.id)}？ta 的所有内容都会被删除，不能恢复。`)) return;
     const { error } = await sb.rpc('admin_remove_user', { uid: el.dataset.id }); if (error) return fail(error);
+    await removeUserFiles(el.dataset.id);
     await loadPeople(); await loadPersonal(); viewAdmin();
   },
   aview(el) { return adminView(el.dataset.id); },
   async adelpost(el) {
     if (!confirm('确定删除这条内容？不能恢复。')) return;
     const { error } = await sb.rpc('admin_delete_post', { pid: el.dataset.id }); if (error) return fail(error);
+    await removePostFiles(el.dataset.author, el.dataset.id);
     $$('.modal-bg').forEach(x => x.remove()); toast('已删除'); viewAdmin();
   },
   async adelcmt(el) {

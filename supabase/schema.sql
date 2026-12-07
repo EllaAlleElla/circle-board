@@ -110,6 +110,7 @@ create table if not exists posts (
 );
 alter table posts add column if not exists warning text;     -- 内容提示：填写后，别人需点击同意才会展开
 alter table posts add column if not exists html text check (char_length(html) <= 100000);   -- 自定义 HTML/CSS（前端隔离显示）
+alter table posts add column if not exists files jsonb not null default '[]'::jsonb;   -- 附件清单（文件本体在 Storage）
 create index if not exists posts_created_idx on posts (created_at desc);
 create index if not exists posts_author_idx  on posts (author_id);
 
@@ -790,6 +791,41 @@ create policy rm_del on reminders for delete to authenticated using (creator_id 
 -- 管理日志：站长看全部；副管理只看自己的操作
 drop policy if exists al_sel on admin_log;
 create policy al_sel on admin_log for select to authenticated using (actor_id = auth.uid() or is_owner());
+
+-- =====================================================================
+-- 图片与附件（Storage 私有桶）。路径固定为：上传者id/帖子id/随机名
+-- =====================================================================
+insert into storage.buckets (id, name, public, file_size_limit) values ('files', 'files', false, 20971520)
+on conflict (id) do update set public = false, file_size_limit = excluded.file_size_limit;
+
+create or replace function to_uuid(t text) returns uuid
+language sql immutable as $$
+  select case when t ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then t::uuid end
+$$;
+
+-- 能读的人：①上传者本人 ②看得到那条帖子的人 ③管理员——仅限帖子已删除，或一小时内在管理入口查看过它（有日志）
+create or replace function can_read_file(path text) returns boolean
+language sql stable security definer set search_path = public as $$
+  select coalesce(
+    u = auth.uid()
+    or (post_author(p) = u and can_see_post(p))
+    or (can_admin_user(u) and (post_author(p) is null or exists (
+          select 1 from admin_log l where l.actor_id = auth.uid() and l.action = 'view_post'
+            and l.target_post = p and l.created_at > now() - interval '1 hour'))),
+    false)
+  from (select to_uuid(split_part(path, '/', 1)) as u, to_uuid(split_part(path, '/', 2)) as p) x
+$$;
+
+drop policy if exists files_read on storage.objects;
+drop policy if exists files_add on storage.objects;
+drop policy if exists files_del on storage.objects;
+create policy files_read on storage.objects for select to authenticated
+  using (bucket_id = 'files' and public.can_read_file(name));
+create policy files_add on storage.objects for insert to authenticated
+  with check (bucket_id = 'files' and split_part(name, '/', 1) = auth.uid()::text);
+create policy files_del on storage.objects for delete to authenticated
+  using (bucket_id = 'files' and (split_part(name, '/', 1) = auth.uid()::text
+         or public.can_admin_user(public.to_uuid(split_part(name, '/', 1)))));
 
 -- 实时推送（网页内的新通知提示）
 do $$ begin
