@@ -249,7 +249,7 @@ function renderShell() {
   <header class="topbar"><div class="topbar-in">
     <a class="logo" href="#/">${esc(SITE_NAME)}</a>
     <nav class="nav" id="nav">
-      <a href="#/" data-r="">首页</a><a href="#/tags" data-r="tags">标签</a><a href="#/people" data-r="people">人脉</a>
+      <a href="#/" data-r="">首页</a><a href="#/tags" data-r="tags">标签</a><a href="#/people" data-r="people">好友</a>
       <a href="#/notifications" data-r="notifications">通知<span class="badge hide" id="nbadge"></span></a>
       <a href="#/u/${encodeURIComponent(S.me.username)}" data-r="u">我的</a><a href="#/settings" data-r="settings">设置</a>
       ${isAdmin() ? '<a href="#/admin" data-r="admin">🛡 管理</a>' : ''}
@@ -281,7 +281,10 @@ async function route() {
   $$('#nav a').forEach(x => x.classList.toggle('on', x.dataset.r === a));
   const view = $('#view'); view.innerHTML = '<p class="muted">加载中…</p>';
   view.classList.toggle('wide', a === '');
-  try { await (VIEWS[a] || viewFeed)(b ? decodeURIComponent(b) : undefined); }
+  try {
+    await loadPeople();        // 每次换页都重读，刚注册的朋友才会出现
+    await (VIEWS[a] || viewFeed)(b ? decodeURIComponent(b) : undefined);
+  }
   catch (e) { fail(e, '页面出错'); }
   window.scrollTo(0, 0);
 }
@@ -342,6 +345,7 @@ async function fetchPosts(f, offset = 0, limit = 20) {
   q = q.order('created_at', { ascending: f.order === 'asc' }).range(offset, offset + limit - 1);
   const { data, error } = await q;
   if (error) throw error;
+  if (data.some(p => !S.pById.has(p.author_id))) await loadPeople();
   return data;
 }
 async function fetchPost(id) {
@@ -557,7 +561,7 @@ const pickUsers = (name, sel = []) => {
 };
 const pickGroups = (name, sel = []) => {
   const mine = S.groups.filter(g => g.owner_id === S.me.id);
-  return `<div class="pick">${mine.map(g => `<label><input type="checkbox" name="${name}" value="${g.id}" ${sel.includes(g.id) ? 'checked' : ''}> <span class="chip role" style="background:${esc(g.color)}">${esc(g.name)}</span></label>`).join('') || '<small>你还没有创建身份组（在「人脉」页创建）</small>'}</div>`;
+  return `<div class="pick">${mine.map(g => `<label><input type="checkbox" name="${name}" value="${g.id}" ${sel.includes(g.id) ? 'checked' : ''}> <span class="chip role" style="background:${esc(g.color)}">${esc(g.name)}</span></label>`).join('') || '<small>你还没有创建身份组（在「好友」页创建）</small>'}</div>`;
 };
 const checked = (root, n) => $$(`input[name=${n}]:checked`, root).map(x => x.value);
 
@@ -852,7 +856,7 @@ async function viewPeople() {
   const mine = S.groups.filter(g => g.owner_id === S.me.id), joined = S.groups.filter(g => g.owner_id !== S.me.id && S.members.some(m => m.group_id === g.id && m.user_id === S.me.id));
   const memberChips = g => S.members.filter(m => m.group_id === g.id).map(m => `<span class="chip">${esc(nameOf(m.user_id))}<button data-act="rmmember" data-g="${g.id}" data-u="${m.user_id}">×</button></span>`).join('') || '<small>暂无成员</small>';
   $('#view').innerHTML = `
-  <div class="card"><h2>人脉</h2><p class="muted">这里设置的关系只有你自己看得到。“好友”决定了你发的“仅好友”内容谁能看；“关注”用于首页筛选。备注只有你能看到。</p>
+  <div class="card"><h2>成员与好友</h2><p class="muted">下面是站里的所有成员。<b>想加好友：在那个人右边的下拉框里选“好友”</b>，立即生效，不需要对方同意。点头像或名字可以进 ta 的主页。这里设置的关系只有你自己看得到。“好友”决定了你发的“仅好友”内容谁能看；“关注”用于首页筛选。备注只有你能看到。</p>
     ${others.map(p => { const r = S.rel.get(p.id); return `<div class="row" style="padding:6px 0;border-top:1px solid var(--line)">
       <a href="#/u/${encodeURIComponent(p.username)}">${avatarHtml(p, 38)}</a>
       <div class="grow"><a href="#/u/${encodeURIComponent(p.username)}"><b>${esc(p.display_name || p.username)}</b></a> ${roleBadges(p.id)}${S.mutes.user.has(p.id) ? ' 🚫' : ''}<br><small>${esc(p.signature || '@' + p.username)}</small></div>
