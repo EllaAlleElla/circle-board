@@ -1,5 +1,5 @@
 // 文本标记 <-> 结构化行。纯函数，不碰页面。
-// 行内：**粗** *斜* __下划线__ ~~删除~~ `代码` ||遮挡||      行首：# 标题  > 引用  - 列表  1. 编号
+// 行内：**粗** *斜* __下划线__ ~~删除~~ `代码` ||遮挡|| [文字](网址或#3楼)      行首：# 标题  > 引用  - 列表  1. 编号
 // 一行 = { type: 'p'|'h'|'q'|'ul'|'ol', num?, runs: [{ t: 文字, m: [标记] , url?: true }] }
 
 const ORDER = ['||', '__', '~~', '**', '*'];          // 从外到内
@@ -23,6 +23,7 @@ function parseInline(s) {
     let m;
     if (c === '\\' && i + 1 < s.length && ESCAPABLE.includes(s[i + 1])) { text(s[i + 1]); i += 2; }
     else if (c === '`' && (m = rest.match(/^`([^`]+)`/))) { text(m[1], { code: true }); i += m[0].length; }
+    else if (c === '[' && (m = rest.match(/^\[([^\]\n]+)\]\((https?:\/\/[^\s)]+|#\d+楼|#首楼)\)/))) { text(m[1], { href: m[2] }); i += m[0].length; }
     else if (c === 'h' && (m = rest.match(URL_RE))) {
       const u = m[0].replace(/(\*+|~~|__)+$/, '');
       text(u, { url: true }); i += u.length;
@@ -55,8 +56,8 @@ function parseInline(s) {
       const m = [...new Set(marks)];
       if (p.code) m.push('`');
       const last = runs[runs.length - 1];
-      if (last && !last.url && !p.url && last.m.join() === m.join()) last.t += p.t;
-      else runs.push({ t: p.t, m, ...(p.url ? { url: true } : {}) });
+      if (last && !last.url && !p.url && !last.href && !p.href && last.m.join() === m.join()) last.t += p.t;
+      else runs.push({ t: p.t, m, ...(p.url ? { url: true } : {}), ...(p.href ? { href: p.href } : {}) });
     }
   }
   return runs;
@@ -87,8 +88,8 @@ function inlineToMarkup(runs, names) {
   for (const r of runs) {
     if (!r.t) continue;
     const last = merged[merged.length - 1];
-    if (last && last.m.slice().sort().join() === r.m.slice().sort().join()) last.t += r.t;
-    else merged.push({ t: r.t, m: r.m });
+    if (last && last.href === r.href && last.m.slice().sort().join() === r.m.slice().sort().join()) last.t += r.t;
+    else merged.push({ t: r.t, m: r.m, href: r.href });
   }
   let out = '', stack = [];
   for (const r of merged) {
@@ -96,7 +97,7 @@ function inlineToMarkup(runs, names) {
     let k = 0; while (k < stack.length && stack[k] === want[k]) k++;
     out += stack.slice(k).reverse().join('') + want.slice(k).join('');
     stack = want;
-    out += r.m.includes('`') && !r.t.includes('`') ? '`' + r.t + '`' : escapeText(r.t, names);
+    out += r.href ? `[${r.t.replace(/\]/g, '］')}](${r.href})` : r.m.includes('`') && !r.t.includes('`') ? '`' + r.t + '`' : escapeText(r.t, names);
   }
   return out + stack.reverse().join('');
 }

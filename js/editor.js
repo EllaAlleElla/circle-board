@@ -17,10 +17,10 @@ export function domToLines(root) {
     }
     return true;
   };
-  const walk = (node, marks, type) => {
+  const walk = (node, marks, type, href) => {
     if (node.nodeType === 3) {
       const t = node.nodeValue.replace(/​/g, '').replace(/ /g, ' ').replace(/\n/g, ' ');
-      if (t) line(type).runs.push({ t, m: type === 'h' ? marks.filter(x => x !== '**') : marks });
+      if (t) line(type).runs.push({ t, m: type === 'h' ? marks.filter(x => x !== '**') : marks, ...(href ? { href } : {}) });
       return;
     }
     if (node.nodeType !== 1) return;
@@ -40,9 +40,9 @@ export function domToLines(root) {
     if (BLOCK.test(tag)) {
       flush();
       const t = /^H/.test(tag) ? 'h' : tag === 'BLOCKQUOTE' ? 'q' : tag === 'LI' ? (node.parentNode.nodeName === 'OL' ? 'ol' : 'ul') : type;
-      node.childNodes.forEach(c => walk(c, [...m], t));
+      node.childNodes.forEach(c => walk(c, [...m], t, href));
       flush();
-    } else node.childNodes.forEach(c => walk(c, [...m], type));
+    } else node.childNodes.forEach(c => walk(c, [...m], type, node.dataset.href || href));
   };
   root.childNodes.forEach(c => walk(c, [], 'p'));
   flush();
@@ -52,17 +52,18 @@ export function domToLines(root) {
 const TOOLS = {
   bold: ['<b>B</b>', '加粗 (Ctrl+B)'], italic: ['<i>I</i>', '斜体 (Ctrl+I)'], underline: ['<u>U</u>', '下划线 (Ctrl+U)'],
   strikeThrough: ['<s>S</s>', '删除线'], spoiler: ['<span class="tb-spoiler">遮挡</span>', '黑块遮挡，别人点击后才显示'],
-  code: ['&lt;/&gt;', '代码'], heading: ['标题', '小标题'], quote: ['❝', '引用'],
+  code: ['&lt;/&gt;', '代码'], link: ['🔗 链接', '插入链接或楼层跳转'], heading: ['标题', '小标题'], quote: ['❝', '引用'],
   insertUnorderedList: ['• 列表', '项目符号'], insertOrderedList: ['1. 列表', '编号'],
   removeFormat: ['清除格式', '清除选中文字的格式'], undo: ['↶', '撤销'], redo: ['↷', '重做'],
 };
-const FULL = ['bold', 'italic', 'underline', 'strikeThrough', '|', 'spoiler', 'code', '|', 'heading', 'quote', 'insertUnorderedList', 'insertOrderedList', '|', 'removeFormat', 'undo', 'redo'];
-const COMPACT = ['bold', 'italic', 'underline', 'strikeThrough', 'spoiler'];
+const FULL = ['bold', 'italic', 'underline', 'strikeThrough', '|', 'spoiler', 'code', 'link', '|', 'heading', 'quote', 'insertUnorderedList', 'insertOrderedList', '|', 'removeFormat', 'undo', 'redo'];
+const COMPACT = ['bold', 'italic', 'underline', 'strikeThrough', 'spoiler', 'link'];
 
 export function createEditor(host, { value = '', placeholder = '', compact = false, id = '', usernames = [] } = {}) {
   host.innerHTML = `<div class="editor ${compact ? 'compact' : ''}">
     <div class="toolbar">${(compact ? COMPACT : FULL).map(k => k === '|' ? '<span class="tb-sep"></span>'
       : `<button type="button" data-cmd="${k}" title="${TOOLS[k][1]}">${TOOLS[k][0]}</button>`).join('')}</div>
+    <div class="link-panel hide"><input type="text" class="lp-text" placeholder="显示的文字（可不填）"><input type="text" class="lp-url" placeholder="网址，或楼层号（如 3、首楼）"><button type="button" class="btn sm primary lp-ok">插入</button></div>
     <div class="ed-body post-body" contenteditable="true" role="textbox" aria-multiline="true" ${id ? `id="${id}"` : ''} data-ph="${placeholder.replace(/"/g, '&quot;')}"></div></div>`;
   const body = host.querySelector('.ed-body'), bar = host.querySelector('.toolbar');
   const exec = (c, v) => document.execCommand(c, false, v);
@@ -115,7 +116,35 @@ export function createEditor(host, { value = '', placeholder = '', compact = fal
     s.removeAllRanges(); s.addRange(r);
   }
 
+  // ----- 链接 / 楼层跳转 -----
+  const panel = host.querySelector('.link-panel'), lpText = panel.querySelector('.lp-text'), lpUrl = panel.querySelector('.lp-url');
+  let linkRange = null;
+  function openLink() {
+    if (!panel.classList.contains('hide')) return panel.classList.add('hide');
+    const s = selection();
+    linkRange = s ? s.getRangeAt(0).cloneRange() : null;
+    lpText.value = linkRange ? linkRange.toString() : ''; lpUrl.value = '';
+    panel.classList.remove('hide'); lpUrl.focus();
+  }
+  function insertLink() {
+    let v = lpUrl.value.trim(), m;
+    if (!v) return lpUrl.focus();
+    if ((m = v.match(/^[#＃]?\s*(\d+|首)\s*楼?$/))) v = `#${m[1]}楼`;
+    else v = (/^https?:\/\//i.test(v) ? v : 'https://' + v).replace(/ /g, '%20').replace(/\(/g, '%28').replace(/\)/g, '%29');
+    const a = document.createElement('a'); a.dataset.href = v;
+    a.textContent = lpText.value.trim() || (v.startsWith('#') ? v.slice(1) : v);
+    const r = linkRange && body.contains(linkRange.startContainer) ? linkRange : document.createRange();
+    if (r !== linkRange) { r.selectNodeContents(body.lastElementChild || body); r.collapse(false); }
+    r.deleteContents(); r.insertNode(a);
+    const z = document.createTextNode('\u200B'); a.after(z);
+    panel.classList.add('hide'); body.focus(); caret(z, 1); mark();
+    body.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  panel.querySelector('.lp-ok').onclick = insertLink;
+  panel.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); insertLink(); } });
+
   const run = cmd => {
+    if (cmd === 'link') return openLink();
     body.focus();
     exec('defaultParagraphSeparator', 'div');
     const node = getSelection().anchorNode;
@@ -126,7 +155,7 @@ export function createEditor(host, { value = '', placeholder = '', compact = fal
     else if (cmd === 'removeFormat') {
       exec('removeFormat');
       const s = selection();
-      if (s) body.querySelectorAll('mark,code').forEach(el => { if (s.containsNode(el, true)) el.replaceWith(...el.childNodes); });
+      if (s) body.querySelectorAll('mark,code,a').forEach(el => { if (s.containsNode(el, true)) el.replaceWith(...el.childNodes); });
     }
     else exec(cmd);
     mark(); refresh();

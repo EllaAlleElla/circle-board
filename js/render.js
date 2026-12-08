@@ -15,9 +15,16 @@ function runsToHtml(runs, { mre, editor }) {
     out += stack.slice(k).reverse().map(d => tag(d)[1]).join('') + want.slice(k).map(d => tag(d)[0]).join('');
     stack = want;
     let h = esc(r.t);
-    if (r.m.includes('`')) h = `<code>${h}</code>`;
+    if (r.href) h = editor ? `<a data-href="${esc(r.href)}">${h}</a>` : r.href.startsWith('#')
+      ? `<a class="floor-ref" tabindex="0" data-act="floor" data-floor="${esc(r.href.slice(1).replace(/楼$/, ''))}">${h}</a>`
+      : `<a href="${esc(r.href)}" target="_blank" rel="noopener noreferrer">${h}</a>`;
+    else if (r.m.includes('`')) h = `<code>${h}</code>`;
     else if (r.url && !editor) h = `<a href="${h}" target="_blank" rel="noopener noreferrer">${h}</a>`;
-    else if (mre) h = h.replace(mre, m => `<span class="mention">${m}</span>`);
+    else {
+      if (mre) h = h.replace(mre, m => `<span class="mention">${m}</span>`);
+      // 正文里直接写 #3楼 / #首楼 也能点
+      if (!editor) h = h.replace(/[#＃](\d{1,5}|首)楼/g, (m, n) => `<a class="floor-ref" tabindex="0" data-act="floor" data-floor="${n}">${m}</a>`);
+    }
     out += h;
   }
   return out + stack.reverse().map(d => tag(d)[1]).join('');

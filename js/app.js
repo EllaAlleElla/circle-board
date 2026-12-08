@@ -1,8 +1,10 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
 import { SUPABASE_URL, SUPABASE_ANON_KEY, SITE_NAME } from './config.js';
 import { createEditor } from './editor.js';
-import { layoutPost, renumber } from './layout.js';
-import { MAX_FILES, MAX_SIZE, initFiles, clearFileCache, filesHtml, isImage, hydrate, sizeText, prepare, uploadFile, downloadFile, removeFiles, removePostFiles, removeUserFiles } from './files.js';
+import { layoutPost } from './layout.js';
+import { createRichForm } from './richform.js';
+import { initThread, showThread, reloadFloors, jumpToFloor, jumpFromRoute, inThread, replyFloor, cancelReply, editFloor, markFloor, deleteFloor, removeThreadFiles } from './thread.js';
+import { initFiles, clearFileCache, filesHtml, hydrate, downloadFile, removePostFiles, removeUserFiles } from './files.js';
 import { plainText } from './markup.js';
 import { esc, renderBody, renderInline, extractUrls, htmlFrame, fitFrame, previewHtml, avatarHtml, avatarUrl, AVATAR_STYLES, timeAgo } from './render.js';
 import { PUSH_KINDS, GUIDES, randomTopic } from './guides.js';
@@ -277,16 +279,17 @@ function subscribeNotifs() {
 const VIEWS = { '': viewFeed, post: viewPost, u: viewProfile, tags: viewTags, people: viewPeople, notifications: viewNotifications, settings: viewSettings, admin: viewAdmin };
 async function route() {
   if (!S.me) return;
-  const [a = '', b] = location.hash.replace(/^#\/?/, '').split('/');
+  const [a = '', b, c] = location.hash.replace(/^#\/?/, '').split('/');
   $$('#nav a').forEach(x => x.classList.toggle('on', x.dataset.r === a));
   const view = $('#view'); view.innerHTML = '<p class="muted">加载中…</p>';
   view.classList.toggle('wide', a === '');
   try {
     await loadPeople();        // 每次换页都重读，刚注册的朋友才会出现
-    await (VIEWS[a] || viewFeed)(b ? decodeURIComponent(b) : undefined);
+    await (VIEWS[a] || viewFeed)(b ? decodeURIComponent(b) : undefined, c);
   }
   catch (e) { fail(e, '页面出错'); }
   window.scrollTo(0, 0);
+  if (a === 'post') jumpFromRoute(c);
 }
 window.addEventListener('hashchange', route);
 
@@ -387,7 +390,7 @@ function postCard(p, { detail = false } = {}) {
     ${tags.length ? `<div class="chips" style="margin-top:8px">${tags.map(t => tagChip(t)).join('')}</div>` : ''}
     <div class="post-foot">
       <button class="btn sm ${liked ? 'on' : ''}" data-act="like" data-id="${p.id}">${liked ? '♥' : '♡'} ${(p.likes || []).length || ''}</button>
-      <a class="btn sm" href="#/post/${p.id}">💬 ${nC || '评论'}</a>
+      <a class="btn sm" href="#/post/${p.id}">💬 ${nC || (p.kind === 'post' ? '回帖' : '评论')}</a>
       <span class="grow"></span>
       <button class="btn sm ib ${bm ? 'on' : ''}" data-act="bm" data-id="${p.id}" title="收藏">${bm ? '★' : '☆'}</button>
       <button class="btn sm ib ${td ? 'on' : ''}" data-act="todo" data-id="${p.id}" title="加入待办（显示在首页侧栏）">☑</button>
@@ -520,6 +523,7 @@ async function loadComments(pid) {
   const { data, error } = await sb.from('comments').select('*').eq('post_id', pid).order('created_at');
   if (error) return fail(error);
   const post = await fetchPost(pid);
+  if (post?.kind === 'post') return showThread(post);      // 帖子：论坛楼层
   const top = data.filter(c => !c.parent_id), byId = new Map(data.map(c => [c.id, c]));
   const rootOf = c => { let x = c; while (x.parent_id && byId.has(x.parent_id)) x = byId.get(x.parent_id); return x.id; };
   const kids = new Map(); data.filter(c => c.parent_id).forEach(c => { const r = rootOf(c); (kids.get(r) || kids.set(r, []).get(r)).push(c); });
@@ -578,82 +582,20 @@ function openComposer(post) {
     <div class="seg" id="ckind">${Object.entries(KIND).map(([v, l]) => `<label><input type="radio" name="k" value="${v}" ${st.kind === v ? 'checked' : ''}>${l}</label>`).join('')}</div>
     <div id="ctitlew"><label class="f">标题</label><input type="text" id="ctitle" maxlength="100" value="${esc(post?.title || '')}"></div>
     <label class="f">内容 <small>（选中文字后点工具栏改样式；直接贴 B站/Steam/YouTube/图片链接会自动出预览；@用户名 会通知对方）</small></label>
-    <div id="cbody2w"></div>
+    <div id="crich"></div>
     <div id="ccolorw"><label class="f">便利贴颜色</label><div class="swatches">${NOTE_COLORS.map(c => `<span class="sw ${c === st.color ? 'on' : ''}" data-c="${c}" style="background:${c}"></span>`).join('')}</div></div>
-    <label class="f">图片和文件（最多 ${MAX_FILES} 个，单个不超过 ${sizeText(MAX_SIZE)}；也可以拖进来或直接粘贴截图）</label>
-    <small>想让图片/文件出现在正文中间：把光标放到那个位置，点文件旁的“插入正文”（会插入一行 #配图1）。没插入的显示在末尾。</small>
-    <div id="cfiles"></div>
-    <div class="row"><label class="btn sm">＋ 添加图片/文件<input type="file" id="cfilein" multiple hidden></label>
-      <label><input type="checkbox" id="corig"> 图片保留原图（默认压缩，并去掉拍摄地点等信息）</label></div>
-    <details ${post?.html ? 'open' : ''}><summary>🎨 自定义 HTML / CSS（可选）</summary>
-      <small>样式只在这一条内容里生效。可以写 &lt;style&gt;；脚本（JavaScript）和表单不会运行。<br>用 <code>{{标题}}</code> <code>{{正文}}</code> <code>{{配图1}}</code> 把帖子内容放进你的版式里（放进去的部分不会在上面重复显示）；不写占位符则代码显示在正文下方。</small>
-      <textarea id="chtml" class="code-input" spellcheck="false" maxlength="100000" placeholder="<style>\n  .card { padding: 12px; border: 2px dashed tomato; }\n</style>\n<div class=&quot;card&quot;>你好</div>">${esc(post?.html || '')}</textarea>
-      <small>预览：</small><div id="chtmlprev"></div></details>
     <label class="f">标签（回车添加；没有的标签会自动新建，同义标签会自动归到主标签）</label>
     <div class="chips" id="ctags"></div>
     <input type="text" id="ctagin" list="taglist" placeholder="例如：星露谷物语" style="margin-top:6px">
     <label class="f">谁能看</label>
     <select id="cvis">${Object.entries(VIS).map(([v, l]) => `<option value="${v}" ${vis0 === v ? 'selected' : ''}>${l}${v === 'friends' ? '（你标记为“好友”的人）' : ''}</option>`).join('')}</select>
     <div id="ccustom" class="hide"><label class="f">指定的人</label>${pickUsers('au', au0)}<label class="f">指定的身份组</label>${pickGroups('ag', ag0)}</div>
-    <label class="f">⚠ 内容提示（可选）：填写后，别人需要点击“我已了解”才会展开内容。适合放敏感话题、剧透、争议观点。</label>
-    <input type="text" id="cwarn" maxlength="80" placeholder="例如：含剧透 / 涉及政治话题 / 血腥描写" value="${esc(post?.warning || '')}">
     <details><summary>🔔 额外提醒（对方必须有权限看到才会收到）</summary>
       <label class="f">提醒这些人</label>${pickUsers('nu', post?.notify_users)}<label class="f">提醒这些身份组</label>${pickGroups('ng', post?.notify_groups)}
       ${editing ? '<small>注：编辑已发布的内容不会重新发送提醒。</small>' : ''}</details>
     <div class="row" style="margin-top:16px;justify-content:flex-end"><button class="btn" id="ccancel">取消</button><button class="btn primary" id="csave">${editing ? '保存' : '发布'}</button></div>`);
-  const ed = createEditor($('#cbody2w', m), { value: post?.body || '', usernames: usernames(), placeholder: '想说点什么…' });
-  let prevTimer, preview = () => {};
-  function schedulePreview() { clearTimeout(prevTimer); prevTimer = setTimeout(() => preview(), 400); }
-  const oldFiles = Array.isArray(post?.files) ? post.files : [];
-  let kept = [...oldFiles], added = [];
-  // 第 i 个文件叫“配图几”还是“附件几”
-  const labelOf = i => {
-    const all = [...kept, ...added], img = isImage(all[i]);
-    return [img ? '配图' : '附件', all.slice(0, i + 1).filter(f => isImage(f) === img).length];
-  };
-  const drawFiles = () => {
-    $('#cfiles', m).innerHTML = [...kept, ...added].map((f, i) => `<div class="file-row"><span class="file-ico">${isImage(f) ? '🖼' : '📎'}</span>
-      <span class="grow"><b>${labelOf(i).join('')} · ${esc(f.name)}</b><small>${sizeText(f.size)}${i >= kept.length ? ' · 待上传' : ''}</small></span>
-      <button type="button" class="btn sm" data-ins="${i}">插入正文</button><button type="button" class="btn sm" data-rm="${i}">移除</button></div>`).join('');
-  };
-  const addFiles = list => {
-    for (const f of list) {
-      if (kept.length + added.length >= MAX_FILES) { toast(`最多 ${MAX_FILES} 个文件`); break; }
-      if (f.size > MAX_SIZE) { toast(`「${f.name}」超过 ${sizeText(MAX_SIZE)}，传不了`, 4000); continue; }
-      added.push(f);
-    }
-    drawFiles(); schedulePreview();
-  };
-  $('#cfiles', m).onmousedown = e => { if (e.target.closest('button')) e.preventDefault(); };   // 保住正文里的光标
-  $('#cfiles', m).onclick = e => {
-    const ins = e.target.closest('[data-ins]');
-    if (ins) { ed.insertLine('#' + labelOf(+ins.dataset.ins).join('')); return schedulePreview(); }
-    const b = e.target.closest('[data-rm]'); if (!b) return;
-    const i = +b.dataset.rm, [kind, num] = labelOf(i);
-    i < kept.length ? kept.splice(i, 1) : added.splice(i - kept.length, 1);
-    const next = renumber(ed.getValue(), $('#chtml', m).value, kind, num);
-    ed.setValue(next.body); $('#chtml', m).value = next.html;
-    drawFiles(); schedulePreview();
-  };
-  $('#cfilein', m).onchange = e => { addFiles([...e.target.files]); e.target.value = ''; };
-  m.addEventListener('dragover', e => e.preventDefault());
-  m.addEventListener('drop', e => { e.preventDefault(); addFiles([...e.dataTransfer.files]); });
-  m.addEventListener('paste', e => { if (e.clipboardData.files.length) { e.preventDefault(); addFiles([...e.clipboardData.files]); } }, true);
-  drawFiles();
-  const localUrls = new Map();
-  preview = () => {
-    const v = $('#chtml', m).value;
-    if (!v.trim()) { $('#chtmlprev', m).innerHTML = ''; return; }
-    const files = [...kept, ...added.map(f => {
-      if (!localUrls.has(f)) localUrls.set(f, URL.createObjectURL(f));
-      return { name: f.name, type: f.type, url: localUrls.get(f) };
-    })];
-    const draft = { title: $('#ctitle', m).value, body: ed.getValue(), html: v, files };
-    $('#chtmlprev', m).innerHTML = htmlFrame(layoutPost(draft, usernames()).frameCode, { full: true });
-  };
-  m.addEventListener('input', schedulePreview);
-  $('#chtml', m).closest('details').addEventListener('toggle', () => preview());
-  preview();
+  const form = createRichForm($('#crich', m), { value: post, usernames: usernames(), getTitle: () => $('#ctitle', m).value, placeholder: '想说点什么…', toast });
+  $('#ctitle', m).addEventListener('input', () => form.refreshPreview());
   const sync = () => {
     st.kind = $('input[name=k]:checked', m).value;
     $('#ctitlew', m).classList.toggle('hide', st.kind !== 'post'); $('#ccolorw', m).classList.toggle('hide', st.kind !== 'note');
@@ -670,29 +612,21 @@ function openComposer(post) {
   $('#ccancel', m).onclick = () => m.close();
   $('#csave', m).onclick = async () => {
     addTag(tin.value); tin.value = '';
-    const body = ed.getValue(), title = $('#ctitle', m).value.trim(), vis = $('#cvis', m).value;
-    const html = $('#chtml', m).value.trim();
-    if (!body && !title && !html && !kept.length && !added.length) return toast('写点什么吧');
-    const row = { kind: st.kind, title: st.kind === 'post' ? (title || null) : null, body, color: st.kind === 'note' ? st.color : null,
-      warning: $('#cwarn', m).value.trim() || null,
+    const title = $('#ctitle', m).value.trim(), vis = $('#cvis', m).value;
+    if (form.isEmpty() && !title) return toast('写点什么吧');
+    const row = { kind: st.kind, title: st.kind === 'post' ? (title || null) : null, color: st.kind === 'note' ? st.color : null,
       visibility: vis, audience_users: vis === 'custom' ? checked(m, 'au') : [], audience_groups: vis === 'custom' ? checked(m, 'ag') : [],
       notify_users: checked(m, 'nu'), notify_groups: checked(m, 'ng') };
-    if (html || post?.html) row.html = html || null;
     if (vis === 'custom' && !row.audience_users.length && !row.audience_groups.length) return toast('请至少选一个可见的人或身份组');
     $('#csave', m).disabled = true;
-    const uploaded = [];
     let saved = false;
     try {
       const id = post?.id || crypto.randomUUID();          // 先定好编号，附件按编号归档
-      for (const [i, f] of added.entries()) {
-        $('#csave', m).textContent = `上传中 ${i + 1}/${added.length}…`;
-        uploaded.push(await uploadFile(S.me.id, id, await prepare(f, $('#corig', m).checked)));
-      }
-      if (uploaded.length || oldFiles.length) row.files = [...kept, ...uploaded];
+      Object.assign(row, await form.submit(S.me.id, id, t => { $('#csave', m).textContent = t; }));
       if (editing) { const { error } = await sb.from('posts').update({ ...row, updated_at: new Date().toISOString() }).eq('id', id); if (error) throw error; }
       else { const { error } = await sb.from('posts').insert({ ...row, id }); if (error) throw error; }
       saved = true;
-      await removeFiles(oldFiles.filter(f => !kept.includes(f)).map(f => f.path));
+      await form.commit();
       const want = await resolveTags(st.tags), have = (post?.post_tags || []).map(x => x.tag_id);
       const add = want.filter(t => !have.includes(t)), del = have.filter(t => !want.includes(t));
       if (del.length) { const { error } = await sb.from('post_tags').delete().eq('post_id', id).in('tag_id', del); if (error) throw error; }
@@ -700,7 +634,7 @@ function openComposer(post) {
       m.close(); toast(editing ? '已保存' : '已发布'); route();
     } catch (e) {
       if (saved) { m.close(); route(); return fail(e, '内容已发布，但标签或附件清理没有完成'); }
-      await removeFiles(uploaded.map(f => f.path));
+      await form.rollback();
       $('#csave', m).disabled = false; $('#csave', m).textContent = editing ? '保存' : '发布'; fail(e, '保存失败');
     }
   };
@@ -904,12 +838,12 @@ async function viewNotifications() {
   if (error) return fail(error);
   $('#view').innerHTML = `<div class="row" style="margin-bottom:10px"><h2 class="grow" style="margin:0">通知</h2>
     <button class="btn sm" id="nperm">开启浏览器弹窗</button><button class="btn sm" id="nall">全部标为已读</button></div>
-    ${data.map(n => `<div class="card notif ${n.read ? '' : 'unread'}" data-nid="${n.id}" data-post="${n.post_id || ''}">
+    ${data.map(n => `<div class="card notif ${n.read ? '' : 'unread'}" data-nid="${n.id}" data-post="${n.post_id || ''}" data-comment="${n.comment_id || ''}">
       ${avatarHtml(S.pById.get(n.from_id), 36)}<div class="grow">${esc(notifText(n))}
       ${n.snippet ? `<div class="muted" style="font-size:.9em">${esc(n.snippet)}</div>` : ''}</div><small>${timeAgo(n.created_at)}</small></div>`).join('') || '<div class="card muted">暂时没有通知</div>'}`;
   $$('.notif').forEach(el => el.onclick = async () => {
     await sb.from('notifications').update({ read: true }).eq('id', el.dataset.nid); refreshUnread();
-    if (el.dataset.post) location.hash = '#/post/' + el.dataset.post; else el.classList.remove('unread');
+    if (el.dataset.post) location.hash = '#/post/' + el.dataset.post + (el.dataset.comment ? '/c-' + el.dataset.comment : ''); else el.classList.remove('unread');
   });
   $('#nall').onclick = async () => { await sb.from('notifications').update({ read: true }).eq('read', false); refreshUnread(); viewNotifications(); };
   $('#nperm').onclick = async () => { if (!('Notification' in window)) return toast('此浏览器不支持'); toast((await Notification.requestPermission()) === 'granted' ? '已开启（页面在后台时会弹窗）' : '未授权'); };
@@ -1190,7 +1124,7 @@ async function adminView(pid) {
     ${p.warning ? `<p>⚠ 内容提示：${esc(p.warning)}</p>` : ''}${p.title ? `<h3>${esc(p.title)}</h3>` : ''}
     <div class="post-body">${lay.bodyHtml}</div>${p.html ? htmlFrame(lay.frameCode, { full: true }) : ''}${filesHtml(lay.rest)}
     <h3 style="margin-top:14px">评论 ${cs.length}</h3>
-    ${cs.map(c => `<div class="row" style="padding:4px 0;border-top:1px solid var(--line)"><div class="grow"><b>${esc(nameOf(c.author_id))}</b> <small>${fmtTime(c.created_at)}</small><div class="post-body">${renderBody(c.body, usernames())}</div></div>
+    ${cs.map(c => `<div class="row" style="padding:4px 0;border-top:1px solid var(--line)"><div class="grow"><b>${esc(nameOf(c.author_id))}</b> <small>${fmtTime(c.created_at)}</small>${(l => `<div class="post-body">${l.bodyHtml}</div>${c.warning ? `<small>⚠ ${esc(c.warning)}</small>` : ''}${c.html ? htmlFrame(l.frameCode, { full: true }) : ''}${filesHtml(l.rest)}`)(layoutPost(c, usernames()))}</div>
       <button class="btn sm danger" data-act="adelcmt" data-id="${c.id}">删除</button></div>`).join('') || '<small>没有评论</small>'}
     <div class="row" style="margin-top:14px"><button class="btn danger" data-act="adelpost" data-id="${p.id}" data-author="${p.author_id}">删除这条内容</button><span class="grow"></span><button class="btn" onclick="this.closest('.modal-bg').remove()">关闭</button></div>`);
   return m;
@@ -1216,6 +1150,7 @@ const ACT = {
   async del(el) {
     if (!confirm('确定删除？不能恢复。')) return;
     const p = await fetchPost(el.dataset.id);
+    if (p?.author_id === S.me.id) await removeThreadFiles(sb, p.id);
     const { error } = await sb.from('posts').delete().eq('id', el.dataset.id); if (error) return fail(error);
     if (p?.files?.length) await removePostFiles(p.author_id, p.id);
     if (location.hash.startsWith('#/post/')) location.hash = '#/'; else $(`[data-pid="${el.dataset.id}"]`)?.remove();
@@ -1227,9 +1162,19 @@ const ACT = {
   tagfilter(el) { F = F0(); F.tags = [el.dataset.id]; location.hash === '#/' ? viewFeed() : (location.hash = '#/'); },
   untag(el) { F.tags = F.tags.filter(x => x !== el.dataset.id); viewFeed(); },
   untagex(el) { F.exTags = F.exTags.filter(x => x !== el.dataset.id); viewFeed(); },
-  reply(el) { setReply(el.dataset.id); },
-  unreply() { replyTo = null; $('#replying').classList.add('hide'); },
+  reply(el) { $('#floors') ? replyFloor(el.dataset.id) : setReply(el.dataset.id); },
+  unreply() { if ($('#floors')) return cancelReply(); replyTo = null; $('#replying').classList.add('hide'); },
+  editfloor(el) { editFloor(el.dataset.id); },
+  markfloor(el) { markFloor(el.dataset.id); },
+  floor(el) {
+    const here = location.hash.split('/')[2], pid = el.closest('[data-pid]')?.dataset.pid || here;
+    if (inThread(pid)) jumpToFloor(el.dataset.floor); else if (pid) location.hash = `#/post/${pid}/${encodeURIComponent(el.dataset.floor)}`;
+  },
+  floorlink(el) {
+    navigator.clipboard.writeText(`${location.origin}${location.pathname}#/post/${location.hash.split('/')[2]}/${el.dataset.floor}`).then(() => toast(`${el.dataset.floor}楼的链接已复制`), () => toast('复制失败'));
+  },
   async delcmt(el) {
+    if ($('#floors')) return deleteFloor(el.dataset.id);
     if (!confirm('删除这条评论？')) return;
     const { error } = await sb.from('comments').delete().eq('id', el.dataset.id); if (error) return fail(error);
     const pid = location.hash.split('/')[2]; await loadComments(pid); replaceCard(pid);
@@ -1247,7 +1192,7 @@ const ACT = {
   },
   // --- 屏蔽 / 内容提示
   reveal(el) { S.revealed.add(el.dataset.id); replaceCard(el.dataset.id); },
-  revealc(el) { S.revealed.add(el.dataset.id); loadComments(location.hash.split('/')[2]); },
+  revealc(el) { S.revealed.add(el.dataset.id); $('#floors') ? reloadFloors() : loadComments(location.hash.split('/')[2]); },
   mutepost(el) { setMute('post', el.dataset.id, true); },
   muteuser(el) { setMute('user', el.dataset.id, !S.mutes.user.has(el.dataset.id)); },
   // --- 收藏 / 待办 / 看过 / 提醒
@@ -1324,6 +1269,8 @@ document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.cl
 
 // 自定义 HTML 的隔离框加载完后调整高度（load 不冒泡，用捕获阶段）
 document.addEventListener('load', e => { if (e.target.classList?.contains('custom-html')) { fitFrame(e.target); hydrate(e.target.contentDocument); } }, true);
+
+initThread({ S, sb, $, $$, toast, fail, modal, nameOf, roleBadges, usernames, replaceCard, MUTE_TXT });
 
 // ================= go =================
 sb.auth.onAuthStateChange(ev => { if (ev === 'SIGNED_OUT') { clearInterval(S.timer); S.me = null; showAuth(); } });

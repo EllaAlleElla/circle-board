@@ -294,3 +294,18 @@ main.wide { max-width: 1140px; }
   .home { gap: 0; }
   .tbl tr:has(th) { display: none; }
 }
+
+/* ============ 论坛楼层 ============ */
+.floor, #replybox, #view [data-pid] { scroll-margin-top: 110px; }
+.floor.marked { border-color: var(--accent); }
+.floor-no { color: var(--muted); cursor: pointer; white-space: nowrap; font-size: .9em; }
+.floor-no:hover { color: var(--accent); }
+.chip.op { background: var(--accent); color: var(--accent-fg); font-size: .75em; }
+.chip.mark { background: var(--accent); color: var(--accent-fg); margin-bottom: 6px; }
+.quote { display: block; cursor: pointer; font-size: .88em; color: var(--muted); background: var(--soft); border-left: 3px solid var(--line); border-radius: 4px; padding: 3px 10px; margin: 4px 0 8px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.marks .chips { margin-top: 6px; }
+.floor-ref { cursor: pointer; color: var(--accent); }
+.flash { animation: flash 1.4s; }
+@keyframes flash { 0%, 40% { box-shadow: 0 0 0 3px var(--accent); } }
+.link-panel { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px; border-bottom: 1px solid var(--line); background: var(--soft); }
+.link-panel input { flex: 1; min-width: 9em; width: auto; }

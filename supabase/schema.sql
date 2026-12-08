@@ -124,6 +124,26 @@ create table if not exists comments (
 );
 create index if not exists comments_post_idx on comments (post_id);
 
+-- 论坛楼层：回帖和主楼一样能带附件、自定义样式、内容提示；楼主可标注
+alter table posts    add column if not exists last_floor int not null default 1;   -- 发到第几楼了（首楼 = 1）
+alter table comments add column if not exists floor     int;
+alter table comments add column if not exists html      text check (char_length(html) <= 100000);
+alter table comments add column if not exists files     jsonb not null default '[]'::jsonb;
+alter table comments add column if not exists warning   text;
+alter table comments add column if not exists edited_at timestamptz;
+alter table comments add column if not exists mark      text;                       -- 楼主标注
+alter table comments alter column body set default '';
+-- 删掉某一层时，回复它的楼保留下来（旧版会连带删除）
+alter table comments drop constraint if exists comments_parent_id_fkey;
+alter table comments add constraint comments_parent_id_fkey foreign key (parent_id) references comments (id) on delete set null;
+-- 给旧评论补楼号
+with n as (
+  select c.id, p.last_floor + row_number() over (partition by c.post_id order by c.created_at, c.id) as f
+  from comments c join posts p on p.id = c.post_id where c.floor is null)
+update comments c set floor = n.f from n where c.id = n.id;
+update posts p set last_floor = x.m from (select post_id, max(floor) as m from comments group by post_id) x
+  where x.post_id = p.id and p.last_floor < x.m;
+
 create table if not exists likes (
   post_id uuid not null references posts on delete cascade,
   user_id uuid not null references profiles on delete cascade default auth.uid(),
@@ -355,7 +375,7 @@ create trigger guard_profile_t before update on profiles for each row execute fu
 -- 摘要：遮挡内容换成方块、去掉格式记号；带内容提示的只显示提示语
 create or replace function plain_snippet(t text) returns text
 language sql immutable as $$
-  select regexp_replace(regexp_replace(coalesce(t, ''), '\|\|[^\n]+?\|\|', '▇▇▇', 'g'), '\*+|__|~~|`|\\(?=.)', '', 'g')
+  select regexp_replace(regexp_replace(regexp_replace(coalesce(t, ''), '\[([^\]]+)\]\([^)\s]*\)', '\1', 'g'), '\|\|[^\n]+?\|\|', '▇▇▇', 'g'), '\*+|__|~~|`|\\(?=.)', '', 'g')
 $$;
 
 create or replace function post_snippet(title text, body text, warning text) returns text
@@ -363,6 +383,44 @@ language sql immutable as $$
   select left(case when coalesce(warning, '') <> '' then '⚠ ' || warning
                    else trim(coalesce(title, '') || ' ' || plain_snippet(body)) end, 80)
 $$;
+
+-- 楼号由数据库分配；删掉的楼号不会被重新使用
+create or replace function assign_floor() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  update posts set last_floor = last_floor + 1 where id = new.post_id returning last_floor into new.floor;
+  new.mark := null;
+  new.edited_at := null;
+  return new;
+end $$;
+drop trigger if exists assign_floor_t on comments;
+create trigger assign_floor_t before insert on comments for each row execute function assign_floor();
+
+-- 编辑回帖时不能改楼号、归属；标注只能走 set_floor_mark
+create or replace function guard_comment() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  new.floor := old.floor; new.post_id := old.post_id; new.author_id := old.author_id; new.created_at := old.created_at;
+  if coalesce(current_setting('app.floor_mark', true), '') <> '1' then new.mark := old.mark; end if;
+  return new;
+end $$;
+drop trigger if exists guard_comment_t on comments;
+create trigger guard_comment_t before update on comments for each row execute function guard_comment();
+
+create or replace function set_floor_mark(cid uuid, label text) returns void
+language plpgsql security definer set search_path = public as $$
+declare pid uuid;
+begin
+  select post_id into pid from comments where id = cid;
+  if pid is null or post_author(pid) is distinct from auth.uid() then raise exception '只有楼主能标注楼层'; end if;
+  perform set_config('app.floor_mark', '1', true);
+  update comments set mark = nullif(left(trim(label), 20), '') where id = cid;
+  perform set_config('app.floor_mark', '', true);
+end $$;
+revoke execute on function assign_floor() from public, anon, authenticated;
+revoke execute on function guard_comment() from public, anon, authenticated;
+revoke execute on function set_floor_mark(uuid, text) from public, anon;
+grant execute on function set_floor_mark(uuid, text) to authenticated;
 
 create or replace function notify_on_post() returns trigger
 language plpgsql security definer set search_path = public as $$
@@ -400,7 +458,7 @@ begin
   loop
     if can_see_for(new.post_id, r.uid) then
       insert into notifications (user_id, type, from_id, post_id, comment_id, snippet)
-      values (r.uid, r.typ, new.author_id, new.post_id, new.id, left(plain_snippet(new.body), 80));
+      values (r.uid, r.typ, new.author_id, new.post_id, new.id, post_snippet(null, new.body, new.warning));
     end if;
   end loop;
   return new;
@@ -473,7 +531,7 @@ begin
     else '新通知' end;
   select value into site from app_settings where key = 'site_url';
   perform send_push(s.push_kind, s.push_url, ttl, coalesce(new.snippet, ''),
-                    coalesce(site, '') || '#/post/' || coalesce(new.post_id::text, ''));
+                    coalesce(site, '') || '#/post/' || coalesce(new.post_id::text, '') || coalesce('/c-' || new.comment_id::text, ''));
   return new;
 exception when others then
   return new;      -- 推送失败绝不能影响发帖
@@ -732,6 +790,8 @@ create policy po_del on posts for delete to authenticated using (author_id = aut
 
 -- comments
 drop policy if exists c_sel on comments; drop policy if exists c_ins on comments; drop policy if exists c_del on comments;
+drop policy if exists c_upd on comments;
+create policy c_upd on comments for update to authenticated using (author_id = auth.uid() and can_see_post(post_id));
 create policy c_sel on comments for select to authenticated using (can_see_post(post_id));
 create policy c_ins on comments for insert to authenticated with check (author_id = auth.uid() and can_see_post(post_id));
 create policy c_del on comments for delete to authenticated
@@ -808,7 +868,8 @@ create or replace function can_read_file(path text) returns boolean
 language sql stable security definer set search_path = public as $$
   select coalesce(
     u = auth.uid()
-    or (post_author(p) = u and can_see_post(p))
+    or (can_see_post(p) and (post_author(p) = u               -- 楼主或回过帖的人上传的
+          or exists (select 1 from comments c where c.post_id = p and c.author_id = u)))
     or (can_admin_user(u) and (post_author(p) is null or exists (
           select 1 from admin_log l where l.actor_id = auth.uid() and l.action = 'view_post'
             and l.target_post = p and l.created_at > now() - interval '1 hour'))),
@@ -825,6 +886,7 @@ create policy files_add on storage.objects for insert to authenticated
   with check (bucket_id = 'files' and split_part(name, '/', 1) = auth.uid()::text);
 create policy files_del on storage.objects for delete to authenticated
   using (bucket_id = 'files' and (split_part(name, '/', 1) = auth.uid()::text
+         or public.post_author(public.to_uuid(split_part(name, '/', 2))) = auth.uid()    -- 楼主删帖/删楼时清理
          or public.can_admin_user(public.to_uuid(split_part(name, '/', 1)))));
 
 -- 实时推送（网页内的新通知提示）
